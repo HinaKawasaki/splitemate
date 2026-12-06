@@ -26,6 +26,10 @@ import flet as ft
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import client_settings  # noqa: E402
+import i18n  # noqa: E402
+from i18n import t  # noqa: E402
+
+i18n.init_from_env()
 from api_client import ApiError, SplitMateApi  # noqa: E402
 
 DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
@@ -170,20 +174,20 @@ class SplitMateApp:
 
     def _build_controls(self) -> None:
         self.base_url_field = ft.TextField(
-            label="服务端地址", value=self.api.base_url, width=300, text_size=13
+            label=t("服务端地址"), value=self.api.base_url, width=300, text_size=13
         )
         self.status_text = ft.Text(value="就绪", size=12)
 
         self.cell_line_field = ft.TextField(
-            label="细胞系", value="", width=180, hint_text="如 CELL_LINE_X"
+            label=t("细胞系"), value="", width=180, hint_text="如 CELL_LINE_X"
         )
-        self.passage_field = ft.TextField(label="传代代次", value="1", width=110)
+        self.passage_field = ft.TextField(label=t("传代代次"), value="1", width=110)
         self.date_field = ft.TextField(
-            label="操作日期", value=datetime.date.today().isoformat(), width=150, hint_text="YYYY-MM-DD"
+            label=t("操作日期"), value=datetime.date.today().isoformat(), width=150, hint_text="YYYY-MM-DD"
         )
-        self.volume_field = ft.TextField(label="目标体积 V2 (mL)", value="50", width=170)
+        self.volume_field = ft.TextField(label=t("目标体积 V2 (mL)"), value="50", width=170)
         self.counts_field = ft.TextField(
-            label="计数结果（空格或逗号分隔，单位 10⁶ cells/mL）",
+            label=t("计数结果（空格或逗号分隔，单位 10⁶ cells/mL）"),
             value="",
             multiline=True,
             min_lines=1,
@@ -192,19 +196,19 @@ class SplitMateApp:
             hint_text="如 2.50 2.60 2.45",
         )
         self.density_field = ft.TextField(
-            label="目标密度 C2（留空则用工艺表）", value="", width=260, hint_text="留空=按工艺表"
+            label=t("目标密度 C2（留空则用工艺表）"), value="", width=260, hint_text="留空=按工艺表"
         )
-        self.operator_field = ft.TextField(label="操作人", value="", width=150)
-        self.note_field = ft.TextField(label="备注", value="", width=250)
+        self.operator_field = ft.TextField(label=t("操作人"), value="", width=150)
+        self.note_field = ft.TextField(label=t("备注"), value="", width=250)
         self.mix_field = ft.TextField(
-            label="配比文本（留空自动生成）", value="", width=260, hint_text="如 30.4+19.6"
+            label=t("配比文本（留空自动生成）"), value="", width=260, hint_text="如 30.4+19.6"
         )
-        self.additive_field = ft.TextField(label="添加物", value="", width=180)
+        self.additive_field = ft.TextField(label=t("添加物"), value="", width=180)
         self.culture_type_field = ft.TextField(
-            label="培养类型（填进编号的 {type}）", value="", width=220
+            label=t("培养类型（填进编号的 {type}）"), value="", width=220
         )
         self.parent_dd = ft.Dropdown(
-            label="父批次（先选这个，会自动带出细胞系与代次）",
+            label=t("父批次（先选这个，会自动带出细胞系与代次）"),
             width=360,
             options=[ft.dropdown.Option(key="", text="（无 / 首次传代）")],
             value="",
@@ -219,10 +223,10 @@ class SplitMateApp:
             visible=False,
         )
         self.close_parent_check = ft.Checkbox(
-            label="传代后把父批次标记为「已用尽」", value=True
+            label=t("传代后把父批次标记为「已用尽」"), value=True
         )
         self.tree_dd = ft.Dropdown(
-            label="选择批次查看谱系",
+            label=t("选择批次查看谱系"),
             width=360,
             options=[ft.dropdown.Option(key="", text="（先刷新）")],
             value="",
@@ -232,25 +236,25 @@ class SplitMateApp:
             for key, label in CONFIG_FIELDS
         }
         self.effective_date_field = ft.TextField(
-            label="生效日期", value=datetime.date.today().isoformat(), width=150
+            label=t("生效日期"), value=datetime.date.today().isoformat(), width=150
         )
-        self.settings_operator_field = ft.TextField(label="操作人", value="", width=150)
+        self.settings_operator_field = ft.TextField(label=t("操作人"), value="", width=150)
         self.tree_detail = ft.Text(
             value="单击树上的节点，查看那次传代的原始数据", size=11, selectable=True
         )
         self.depth_dd = ft.Dropdown(
-            label="显示层数",
+            label=t("显示层数"),
             width=120,
             value="4",
             options=[ft.dropdown.Option(key=str(n), text=f"{n} 代") for n in (2, 3, 4, 6, 10)],
         )
         self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tree_rendered_ids: list[str] = []
-        self.status_note = ft.TextField(label="状态备注（可选）", width=220)
+        self.status_note = ft.TextField(label=t("状态备注（可选）"), width=220)
         self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
         self.label_image = ft.Image(src="", width=340, visible=False)
         self.label_url_field = ft.TextField(
-            label="标签地址（可复制到浏览器打印）", value="", read_only=True, width=360, text_size=11
+            label=t("标签地址（可复制到浏览器打印）"), value="", read_only=True, width=360, text_size=11
         )
         self.force_button = make_button(
             "仍要记录（强制）", on_click=lambda e: self.do_record(force=True), visible=False
@@ -272,7 +276,7 @@ class SplitMateApp:
         self.nav_buttons: dict = {}
         nav_column = ft.Column(spacing=6)
         for key, label in (("passage", "传代计算"), ("tree", "批次谱系")):
-            button = make_button(label, on_click=(lambda e, k=key: self.switch_view(k)))
+            button = make_button(t(label), on_click=(lambda e, k=key: self.switch_view(k)))
             self.nav_buttons[key] = button
             nav_column.controls.append(button)
 
@@ -288,7 +292,7 @@ class SplitMateApp:
         nav_box = ft.Container(
             content=ft.Column(
                 [
-                    ft.Text("SplitMate", size=15, weight="bold"),
+                    ft.Text(t("SplitMate"), size=15, weight="bold"),
                     ft.Divider(height=8),
                     nav_column,
                 ],
@@ -303,9 +307,13 @@ class SplitMateApp:
         self.page.add(
             ft.Row(
                 [
-                    ft.Text("SplitMate", size=20, weight="bold"),
+                    ft.Text(t("SplitMate"), size=20, weight="bold"),
                     ft.Container(expand=True),
                     self.status_text,
+                    make_button(
+                        "EN" if i18n.get_language() == "zh" else "中文",
+                        on_click=self.toggle_language,
+                    ),
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
@@ -322,9 +330,9 @@ class SplitMateApp:
         return [
             ft.Row(
                 [
-                    ft.Text("传代计算", size=16, weight="bold"),
+                    ft.Text(t("传代计算"), size=16, weight="bold"),
                     ft.Container(expand=True),
-                    make_button("⚙ 设置", on_click=self.open_settings),
+                    make_button(t("⚙ 设置"), on_click=self.open_settings),
                 ]
             ),
             ft.Row([self.parent_dd], wrap=True),
@@ -340,9 +348,9 @@ class SplitMateApp:
             ft.Row([self.operator_field, self.note_field], wrap=True),
             ft.Row(
                 [
-                    make_button("计算配方", on_click=self.do_calc),
-                    make_button("预览批次号", on_click=self.preview_batch_id),
-                    make_button("生成标签并记录", on_click=lambda e: self.do_record()),
+                    make_button(t("计算配方"), on_click=self.do_calc),
+                    make_button(t("预览批次号"), on_click=self.preview_batch_id),
+                    make_button(t("生成标签并记录"), on_click=lambda e: self.do_record()),
                     self.close_parent_check,
                     self.force_button,
                 ],
@@ -353,14 +361,14 @@ class SplitMateApp:
             ft.Row(
                 [
                     ft.Column(
-                        [ft.Text("结果", size=14, weight="bold"), self.result_column],
+                        [ft.Text(t("结果"), size=14, weight="bold"), self.result_column],
                         width=600,
                     ),
                     ft.Column(
                         [
-                            ft.Text("标签预览", size=14, weight="bold"),
+                            ft.Text(t("标签预览"), size=14, weight="bold"),
                             self.label_image,
-                            make_button("下载 / 打印标签", on_click=self.download_label),
+                            make_button(t("下载 / 打印标签"), on_click=self.download_label),
                             self.label_url_field,
                         ],
                         width=380,
@@ -383,7 +391,7 @@ class SplitMateApp:
             wrap=True,
         )
         return [
-            ft.Text("批次谱系", size=16, weight="bold"),
+            ft.Text(t("批次谱系"), size=16, weight="bold"),
             ft.Text(
                 "选一个批次作为根节点，向下展开后代。"
                 "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。",
@@ -393,8 +401,8 @@ class SplitMateApp:
                 [
                     self.tree_dd,
                     self.depth_dd,
-                    make_button("刷新批次", on_click=self.refresh_batches),
-                    make_button("展开谱系", on_click=self.view_tree),
+                    make_button(t("刷新批次"), on_click=self.refresh_batches),
+                    make_button(t("展开谱系"), on_click=self.view_tree),
                 ],
                 wrap=True,
             ),
@@ -407,7 +415,7 @@ class SplitMateApp:
                 bgcolor="#FAFAFA",
                 height=420,
             ),
-            ft.Text("该次传代的记录", size=12, weight="bold"),
+            ft.Text(t("该次传代的记录"), size=12, weight="bold"),
             ft.Container(
                 content=self.tree_detail,
                 padding=10,
@@ -428,20 +436,20 @@ class SplitMateApp:
         return [
             ft.Row(
                 [
-                    ft.Text("高级设置", size=16, weight="bold"),
+                    ft.Text(t("高级设置"), size=16, weight="bold"),
                     ft.Container(expand=True),
-                    make_button("返回传代", on_click=lambda e: self.switch_view("passage")),
+                    make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
                 ]
             ),
-            ft.Text("接种密度 C2（×10⁶ cells/mL）。留空表示该天沿用「默认」值。", size=11),
+            ft.Text(t("接种密度 C2（×10⁶ cells/mL）。留空表示该天沿用「默认」值。"), size=11),
             ft.Row(
                 weekday_fields + [self.settings_fields["seeding.c2.default"]], wrap=True
             ),
             ft.Divider(height=8),
-            ft.Text("可靠度校验阈值（相对偏差 RD / 变异系数 CV）", size=11),
+            ft.Text(t("可靠度校验阈值（相对偏差 RD / 变异系数 CV）"), size=11),
             ft.Row(qc_fields, wrap=True),
             ft.Divider(height=8),
-            ft.Text("批次编号", size=11),
+            ft.Text(t("批次编号"), size=11),
             ft.Row(
                 [
                     self.settings_fields["batch.id_template"],
@@ -457,8 +465,8 @@ class SplitMateApp:
             ft.Row([self.effective_date_field, self.settings_operator_field], wrap=True),
             ft.Row(
                 [
-                    make_button("保存设置", on_click=self.save_settings),
-                    make_button("重新加载", on_click=self.load_settings),
+                    make_button(t("保存设置"), on_click=self.save_settings),
+                    make_button(t("重新加载"), on_click=self.load_settings),
                 ],
                 wrap=True,
             ),
@@ -504,6 +512,15 @@ class SplitMateApp:
         self.load_settings()
         self.set_status(f'已保存，从 {data.get("effective_from")} 起生效')
 
+    def toggle_language(self, _event=None) -> None:
+        """中英切换：重建整个界面（未保存的输入会丢）。"""
+        i18n.set_language("en" if i18n.get_language() == "zh" else "zh")
+        self.page.controls.clear()
+        self.state = {"filename": None, "last_batch": None}
+        self._build_controls()
+        self._build_layout()
+        self.test_connection()
+
     def switch_view(self, name: str) -> None:
         if name not in self.views:
             return
@@ -516,7 +533,7 @@ class SplitMateApp:
     # ---------------- 工具 ----------------
 
     def set_status(self, message: str, error: bool = False) -> None:
-        self.status_text.value = message
+        self.status_text.value = i18n.t_dynamic(message)
         self.status_text.color = COLORS.RED if error else COLORS.GREEN
         self.page.update()
 
@@ -803,7 +820,7 @@ class SplitMateApp:
                         color=foreground,
                     ),
                     ft.Text(
-                        f'{created} · {STATUS_LABELS.get(status, status)}',
+                        f'{created} · {t(STATUS_LABELS.get(status, status))}',
                         size=9,
                         color=foreground,
                     ),
@@ -861,7 +878,7 @@ class SplitMateApp:
             chain.append(cursor)
         if chain:
             self.tree_graph.controls.append(
-                ft.Text("来源：" + " ← ".join(chain), size=10, color="#666666")
+                ft.Text(t("来源：") + " ← ".join(chain), size=10, color="#666666")
             )
 
         positions: dict[str, tuple[int, int]] = {}
@@ -930,7 +947,7 @@ class SplitMateApp:
         status = str(batch.get("status") or "")
         lines = [
             f'批次 {batch.get("batch_id")} · P{batch.get("passage")} · '
-            f'{STATUS_LABELS.get(status, status)}',
+            f'{t(STATUS_LABELS.get(status, status))}',
             f'创建 {str(batch.get("created_at") or "")[:19]}　备注 {batch.get("note") or "-"}',
         ]
 
@@ -995,7 +1012,7 @@ class SplitMateApp:
         except ApiError as exc:
             self.set_status(str(exc), error=True)
             return
-        self.set_status(f'批次 {batch_id} 已标记为 {STATUS_LABELS.get(status, status)}')
+        self.set_status(f'批次 {batch_id} 已标记为 {t(STATUS_LABELS.get(status, status))}')
         self.view_tree(silent=True)
         self.refresh_batches()
 

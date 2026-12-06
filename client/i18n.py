@@ -1,0 +1,174 @@
+"""极简国际化：以中文原文为 key，按语言查表。
+
+为什么用中文当 key：
+    * 中文界面是默认语言，查不到时原样返回，天然不会退化成空白
+    * 不需要给每句话编号，加一句中文就自动能用
+    * 英文缺翻译时只是英文界面里混着中文，不会崩
+"""
+from __future__ import annotations
+
+import os
+
+LANGUAGES = ("zh", "en")
+
+_current = "zh"
+
+
+def get_language() -> str:
+    return _current
+
+
+def set_language(lang: str) -> str:
+    global _current
+    lang = str(lang or "").strip().lower()
+    if lang not in LANGUAGES:
+        lang = "zh"
+    _current = lang
+    return _current
+
+
+def init_from_env() -> str:
+    return set_language(os.environ.get("SPLITEMATE_LANG", "zh"))
+
+
+EN: dict[str, str] = {
+    "服务端地址": "Server address",
+    "测试连接": "Test",
+    "应用地址": "Apply",
+    "就绪": "Ready",
+    "如 CELL_LINE_X": "e.g. CELL_LINE_X",
+    "留空=按工艺表": "blank = protocol",
+    "如 30.4+19.6": "e.g. 30.4+19.6",
+    "YYYY-MM-DD": "YYYY-MM-DD",
+    # 导航与标题
+    "传代计算": "Passage",
+    "批次谱系": "Lineage",
+    "高级设置": "Settings",
+    "⚙ 设置": "⚙ Settings",
+    "返回传代": "Back",
+    "SplitMate": "SplitMate",
+    # 传代输入
+    "父批次（先选这个，会自动带出细胞系与代次）": "Parent batch (pick first — fills cell line & passage)",
+    "细胞系": "Cell line",
+    "传代代次": "Passage no.",
+    "操作日期": "Date",
+    "目标体积 V2 (mL)": "Target volume V2 (mL)",
+    "计数结果（空格或逗号分隔，单位 10⁶ cells/mL）": "Counts (space/comma separated, ×10⁶ cells/mL)",
+    "目标密度 C2（留空则用工艺表）": "Target density C2 (blank = protocol)",
+    "配比文本（留空自动生成）": "Mix text (blank = auto)",
+    "添加物": "Additive",
+    "培养类型（填进编号的 {type}）": "Culture type (fills {type})",
+    "操作人": "Operator",
+    "备注": "Note",
+    "计算配方": "Calculate",
+    "预览批次号": "Preview batch ID",
+    "生成标签并记录": "Generate label & record",
+    "传代后把父批次标记为「已用尽」": "Mark parent as CONSUMED after passage",
+    "仍要记录（强制）": "Record anyway (force)",
+    # 结果区
+    "结果": "Result",
+    "标签预览": "Label preview",
+    "下载 / 打印标签": "Download / print label",
+    "标签地址（可复制到浏览器打印）": "Label URL (copy to browser to print)",
+    "可靠度校验通过": "QC passed",
+    "可靠度校验通过（有警告）": "QC passed with warnings",
+    "可靠度校验未通过 · 请先复核计数": "QC failed — please re-check the counts",
+    # 谱系
+    "选一个批次作为根节点，向下展开后代。绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。": (
+        "Pick a batch as the root and expand its descendants. "
+        "Green = active, blue = frozen, grey = consumed/discarded/contaminated/dead."
+    ),
+    "选择批次查看谱系": "Batch to expand",
+    "展开谱系": "Expand",
+    "刷新批次": "Reload",
+    "显示层数": "Depth",
+    "状态备注（可选）": "Status note (optional)",
+    "单击树上的节点，查看那次传代的原始数据": "Click a node to see the record of that passage",
+    "该次传代的记录": "Passage record",
+    "来源：": "Upstream: ",
+    # 状态
+    "活跃": "Active",
+    "已用尽": "Consumed",
+    "已遗弃": "Discarded",
+    "污染": "Contaminated",
+    "死亡": "Dead",
+    "已冻存": "Frozen",
+    # 设置页
+    "接种密度 C2（×10⁶ cells/mL）。留空表示该天沿用「默认」值。": (
+        "Seeding density C2 (×10⁶ cells/mL). Leave blank to fall back to the default."
+    ),
+    "可靠度校验阈值（相对偏差 RD / 变异系数 CV）": "QC thresholds (RD / CV)",
+    "批次编号": "Batch numbering",
+    "可用占位符：{type} {cell_line} {passage} {date} {yy} {mm} {dd} {seq:02d} {operator}": (
+        "Placeholders: {type} {cell_line} {passage} {date} {yy} {mm} {dd} {seq:02d} {operator}"
+    ),
+    "改动从「生效日期」起用于计算；更早日期的记录仍按当时配置。": (
+        "Changes apply from the effective date; earlier records keep their snapshotted values."
+    ),
+    "保存设置": "Save",
+    "重新加载": "Reload",
+    "生效日期": "Effective date",
+    "周一 C2": "Mon C2",
+    "周二 C2": "Tue C2",
+    "周三 C2": "Wed C2",
+    "周四 C2": "Thu C2",
+    "周五 C2": "Fri C2",
+    "周六 C2": "Sat C2",
+    "周日 C2": "Sun C2",
+    "默认 C2": "Default C2",
+    "RD 正常上限": "RD normal max",
+    "RD 警告上限": "RD warn max",
+    "CV 正常上限": "CV normal max",
+    "CV 警告上限": "CV warn max",
+    "批次编号模板": "Batch ID template",
+    "默认培养类型": "Default culture type",
+    # 通用
+    "使用解释器：": "Interpreter: ",
+    "浏览器模式：": "Web mode: ",
+}
+
+# 运行时状态消息（含变量），按前缀匹配，避免给每个 f-string 编号
+PREFIX_EN: dict[str, str] = {
+    "已连接": "Connected",
+    "连接失败": "Connection failed",
+    "已计算，尚未写入记录": "Calculated (not recorded yet)",
+    "已记录，批次": "Recorded, batch",
+    "未写入记录": "Not recorded",
+    "下一个编号": "Next ID",
+    "已展开": "Rendered",
+    "批次": "Batch",
+    "已标记为": "marked as",
+    "已读取": "Loaded config for",
+    "已保存，从": "Saved, effective",
+    "保存失败": "Save failed",
+    "读取设置失败": "Failed to load settings",
+    "请先选择批次": "Pick a batch first",
+    "没有填写任何设置项": "Nothing to save",
+    "输入有误": "Invalid input",
+    "请填写细胞系": "Cell line is required",
+    "传代代次必须是整数": "Passage no. must be an integer",
+    "还没有生成标签": "No label yet",
+    "已打开标签下载": "Opened label download",
+    "未通过": "Failed",
+    "通过": "Passed",
+    "该次传代": "This passage",
+}
+
+
+def t(text: str) -> str:
+    """翻译静态文案。中文直接返回原文。"""
+    if _current == "en":
+        return EN.get(text, text)
+    return text
+
+
+def t_dynamic(text: str) -> str:
+    """翻译带变量的状态消息：按最长前缀匹配替换开头，其余保持原样。"""
+    if _current != "en":
+        return text
+    if text in EN:
+        return EN[text]
+    for prefix in sorted(PREFIX_EN, key=len, reverse=True):
+        if text.startswith(prefix):
+            return PREFIX_EN[prefix] + text[len(prefix):]
+    return text

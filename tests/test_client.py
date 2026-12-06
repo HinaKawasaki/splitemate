@@ -26,6 +26,7 @@ bootstrap()
 
 import flet as ft  # noqa: E402
 from api_client import SplitMateApi  # noqa: E402
+import i18n  # noqa: E402
 import main as client_main  # noqa: E402
 
 
@@ -247,6 +248,18 @@ def main() -> int:
     )
     connectors = [c for c in stack.controls if isinstance(c, ft.Container) and c.width in (2, None) and c.height]
     report.check("画了连接线", len(connectors) >= 2, str(len(connectors)))
+
+    # 6.10 国际化
+    report.check("默认中文", i18n.t("传代计算") == "传代计算", i18n.t("传代计算"))
+    i18n.set_language("en")
+    report.check("英文翻译", i18n.t("传代计算") == "Passage", i18n.t("传代计算"))
+    report.check(
+        "英文状态消息", i18n.t_dynamic("已记录，批次 X").startswith("Recorded"),
+        i18n.t_dynamic("已记录，批次 X"),
+    )
+    report.check("未翻译时回落原文", i18n.t("随便一句") == "随便一句")
+    i18n.set_language("zh")
+    report.check("可切回中文", i18n.t("传代计算") == "传代计算")
 
     # 7. 父批次下拉刷新
     app.cell_line_field.value = "CELL_LINE_Y"
