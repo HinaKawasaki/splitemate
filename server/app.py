@@ -53,6 +53,18 @@ def get_db() -> db_module.Database:
     return db_module.get_db()
 
 
+@app.after_request
+def _allow_cross_origin(response):
+    """网页版客户端跑在另一个端口（如 8550），取图与调接口都需要跨域头。
+
+    只允许 GET/JSON 这些只读或简单请求，不涉及凭证，便于内网使用。
+    """
+    response.headers.setdefault("Access-Control-Allow-Origin", "*")
+    response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+    response.headers.setdefault("Access-Control-Allow-Headers", "Content-Type")
+    return response
+
+
 @app.before_request
 def _reload_settings():
     """config.toml 改了就热重载；失败会保留旧配置，不会影响请求。"""

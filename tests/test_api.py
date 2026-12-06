@@ -255,6 +255,16 @@ def main() -> int:
     report.check("谱系树有边", len(tree.get("edges", [])) >= 1, str(len(tree.get("edges", []))))
     report.check("谱系树带状态标签", bool(tree.get("status_labels")), "")
 
+    # 17.5 跨域头（网页版客户端跨端口取图需要）
+    response = requests.get(
+        f"{base}/api/health", headers={"Origin": "http://192.168.1.90:8550"}, timeout=10
+    )
+    report.check(
+        "接口带跨域头",
+        response.headers.get("Access-Control-Allow-Origin") == "*",
+        str(response.headers.get("Access-Control-Allow-Origin")),
+    )
+
     # 18. 批次编号预览
     response = requests.post(
         f"{base}/api/batch-id/preview",
