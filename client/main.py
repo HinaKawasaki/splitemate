@@ -202,6 +202,9 @@ class SplitMateApp:
             label="生效日期", value=datetime.date.today().isoformat(), width=150
         )
         self.settings_operator_field = ft.TextField(label="操作人", value="", width=150)
+        self.tree_detail = ft.Text(
+            value="单击树上的节点，查看那次传代的原始数据", size=11, selectable=True
+        )
         self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tree_rendered_ids: list[str] = []
         self.status_note = ft.TextField(label="状态备注（可选）", width=220)
@@ -354,7 +357,14 @@ class SplitMateApp:
                 padding=12,
                 border_radius=10,
                 bgcolor="#FAFAFA",
-                height=520,
+                height=420,
+            ),
+            ft.Text("该次传代的记录", size=12, weight="bold"),
+            ft.Container(
+                content=self.tree_detail,
+                padding=10,
+                border_radius=8,
+                bgcolor="#FFFFFF",
             ),
         ]
 
@@ -721,6 +731,7 @@ class SplitMateApp:
         passage = node.get("passage")
         created = str(node.get("created_at") or "")[:10]
         return ft.Container(
+            on_click=(lambda e, b=node.get("batch_id"): self.show_batch_detail(b)),
             content=ft.Column(
                 [
                     ft.Text(str(node.get("batch_id") or "?"), size=12, weight="bold", color=foreground),
@@ -787,6 +798,60 @@ class SplitMateApp:
                 walk(child, next_prefix, index == len(kids) - 1, depth + 1, seen)
 
         walk(root, "", True, 0, set())
+
+    def show_batch_detail(self, batch_id: str) -> None:
+        """点节点：显示该批次的元信息 + 产生它那次传代的完整数据。"""
+        if not batch_id:
+            return
+        try:
+            data = self.api.get_batch(batch_id)
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+
+        batch = data.get("batch") or {}
+        records = data.get("records") or []
+        status = str(batch.get("status") or "")
+        lines = [
+            f'批次 {batch.get("batch_id")} · P{batch.get("passage")} · '
+            f'{STATUS_LABELS.get(status, status)}',
+            f'创建 {str(batch.get("created_at") or "")[:19]}　备注 {batch.get("note") or "-"}',
+        ]
+
+        actions = data.get("actions") or []
+        if actions:
+            lines.append(
+                f'最近动作 {actions[0].get("type")} · {actions[0].get("action_date")} · '
+                f'{actions[0].get("operator") or "-"}'
+            )
+
+        if not records:
+            lines.append("（这条批次没有关联的传代计算记录）")
+        for record in records[:3]:
+            counts = record.get("raw_counts") or []
+            lines.append("─" * 30)
+            lines.append(f'计数 {counts}　平均 {record.get("avg_density"):.3f} ×10⁶ cells/mL')
+            lines.append(
+                f'判定 {record.get("verdict")}　RD={record.get("rd")}　CV={record.get("cv")}　'
+                f'{record.get("check_details") or ""}'
+            )
+            lines.append(
+                f'目标 C2={record.get("c2")} ×10⁶ cells/mL　目标体积 V2={record.get("v2")} mL'
+            )
+            lines.append(
+                f'原液 V1={record.get("v1")} mL　补加培养基 {record.get("medium_volume")} mL'
+            )
+            fields = record.get("label_fields") or {}
+            if fields:
+                additive = fields.get("additive") or ""
+                lines.append(
+                    f'标签 {fields.get("mix_type")} = {fields.get("volume")} {additive}'.rstrip()
+                )
+            if record.get("label_path"):
+                lines.append(f'标签文件 {str(record["label_path"]).rsplit("/", 1)[-1]}')
+
+        self.tree_detail.value = "\n".join(lines)
+        self.page.update()
 
     def view_tree(self, _event=None, silent: bool = False) -> None:
         batch_id = (self.tree_dd.value or "").strip()

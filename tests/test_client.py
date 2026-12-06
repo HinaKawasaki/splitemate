@@ -175,6 +175,10 @@ def main() -> int:
             str(app.tree_rendered_ids[:2]),
         )
         report.check("自动切到谱系视图", app.current_view == "tree", app.current_view)
+        app.show_batch_detail(app.tree_dd.value)
+        report.check(
+            "点节点后详情已填充", "批次" in app.tree_detail.value, app.tree_detail.value[:60]
+        )
         app.switch_view("passage")
         report.check("可切回传代视图", app.current_view == "passage", app.current_view)
         report.check(

@@ -385,6 +385,7 @@ def get_batch(batch_id: str):
             "batch": batch,
             "lineage": database.get_lineage(batch_id),
             "actions": database.list_actions(batch_id=batch_id, limit=50),
+            "records": database.get_passage_records_for_batch(batch_id),
         }
     )
 

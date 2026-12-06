@@ -278,6 +278,22 @@ def main() -> int:
     )
     report.check("非法模板 400", response.status_code == 400, str(response.status_code))
 
+    # 19. 批次详情附带当时的传代记录
+    response = requests.get(f"{base}/api/batches/{created['batch_id']}", timeout=10)
+    detail = response.json()
+    records = detail.get("records") or []
+    report.check("批次详情带传代记录", len(records) >= 1, str(len(records)))
+    report.check(
+        "记录里存了当时的配置",
+        records and records[0].get("c2") is not None and records[0].get("v1") is not None,
+        str(records[0].get("c2")) if records else "",
+    )
+    report.check(
+        "记录里存了原始计数",
+        bool(records and records[0].get("raw_counts")),
+        str(records[0].get("raw_counts")) if records else "",
+    )
+
     return report.summary()
 
 

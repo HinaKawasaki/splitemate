@@ -600,6 +600,28 @@ class Database:
             current = parent
         return lineage
 
+    def get_passage_records_for_batch(self, batch_id: str) -> list[dict]:
+        """查"产生该批次的那次传代"的完整记录（含当时的 C2/V1/标签）。
+
+        count_record.batch_id 记的是来源批次，所以这里要通过 action_batch 的
+        OUTPUT 边来关联，而不是直接匹配 batch_id。
+        """
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT cr.* FROM count_record cr "
+                "  JOIN action_batch ab ON ab.action_id = cr.action_id "
+                " WHERE ab.batch_id = ? AND ab.role = 'OUTPUT' "
+                " ORDER BY cr.count_id DESC",
+                (batch_id,),
+            ).fetchall()
+        records = []
+        for row in rows:
+            item = dict(row)
+            item["raw_counts"] = json.loads(item.pop("raw_counts_json") or "[]")
+            item["label_fields"] = json.loads(item.pop("label_fields_json") or "{}")
+            records.append(item)
+        return records
+
     # ---------- 批次状态 ----------
 
     def update_batch_status(self, batch_id: str, status: str, note: str | None = None) -> bool:
