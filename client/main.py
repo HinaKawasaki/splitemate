@@ -30,6 +30,12 @@ from api_client import ApiError, SplitMateApi  # noqa: E402
 
 DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
 
+# 静态资源（目前只有中文字体）。网页端 CanvasKit 不自带中文字形，
+# 不显式注册就会显示成方块。
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
+UI_FONT_FAMILY = "SplitMateCJK"
+UI_FONT_FILE = "fonts/NotoSansCJK-Subset.otf"
+
 # 高级设置里可编辑的工艺键（与 server/app.py 的 EDITABLE_CONFIG_KEYS 对应）
 CONFIG_FIELDS = (
     [("seeding.c2.1", "周一 C2"), ("seeding.c2.2", "周二 C2"), ("seeding.c2.3", "周三 C2"),
@@ -122,7 +128,12 @@ def run_app(target) -> None:
             "auto": getattr(ft.WebRenderer, "AUTO", None),
         }.get(renderer_name)
 
-        kwargs = {"view": ft.AppView.WEB_BROWSER, "host": host, "port": port}
+        kwargs = {
+            "view": ft.AppView.WEB_BROWSER,
+            "host": host,
+            "port": port,
+            "assets_dir": ASSETS_DIR,
+        }
         if renderer is not None:
             kwargs["web_renderer"] = renderer
         kwargs["no_cdn"] = True
@@ -246,6 +257,14 @@ class SplitMateApp:
         )
 
     def _build_layout(self) -> None:
+        font_path = os.path.join(ASSETS_DIR, UI_FONT_FILE)
+        if os.path.exists(font_path):
+            safe_set(self.page, "fonts", {UI_FONT_FAMILY: UI_FONT_FILE})
+            try:
+                self.page.theme = ft.Theme(font_family=UI_FONT_FAMILY)
+            except Exception:  # noqa: BLE001 - 主题 API 跨版本可能有差异
+                pass
+
         safe_set(self.page, "title", "SplitMate")
         safe_set(self.page, "padding", 12)
         safe_set(self.page, "scroll", ft.ScrollMode.AUTO)
