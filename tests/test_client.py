@@ -24,6 +24,7 @@ os.environ.setdefault(
 
 bootstrap()
 
+import flet as ft  # noqa: E402
 from api_client import SplitMateApi  # noqa: E402
 import main as client_main  # noqa: E402
 
@@ -208,6 +209,44 @@ def main() -> int:
     report.check("非法值被拒", "保存失败" in app.status_text.value, app.status_text.value)
     app.switch_view("passage")
     report.check("可返回传代视图", app.current_view == "passage", app.current_view)
+
+    # 6.9 图谱布局（用合成数据，不依赖服务端）
+    fake = {
+        "root": "B-1",
+        "nodes": [
+            {"batch_id": "B-1", "cell_line": "X", "passage": 1, "status": "ACTIVE", "created_at": "2026-12-06"},
+            {"batch_id": "B-2", "cell_line": "X", "passage": 2, "status": "CONSUMED", "created_at": "2026-12-07"},
+            {"batch_id": "B-3", "cell_line": "X", "passage": 3, "status": "CONTAMINATED", "created_at": "2026-12-08"},
+        ],
+        "edges": [
+            {"from": "B-1", "to": "B-2", "action_id": 1, "type": "SPLIT", "date": "2026-12-07"},
+            {"from": "B-2", "to": "B-3", "action_id": 2, "type": "SPLIT", "date": "2026-12-08"},
+        ],
+        "status_labels": client_main.STATUS_LABELS,
+    }
+    app._render_tree(fake)
+    report.check(
+        "图谱画出 3 个节点",
+        sorted(app.tree_rendered_ids) == ["B-1", "B-2", "B-3"],
+        str(app.tree_rendered_ids),
+    )
+    stack = app.tree_graph.controls[-1]
+    report.check("使用 Stack 绝对布局", isinstance(stack, ft.Stack))
+    cards = [c for c in stack.controls if isinstance(c, ft.Container) and c.width == app.NODE_W]
+    report.check("卡片数量正确", len(cards) == 3, str(len(cards)))
+    tops = sorted(c.top for c in cards)
+    report.check(
+        "按层分行",
+        tops == [0, app.NODE_H + app.V_GAP, 2 * (app.NODE_H + app.V_GAP)],
+        str(tops),
+    )
+    report.check(
+        "单链父子同列",
+        len({c.left for c in cards}) == 1,
+        str(sorted({c.left for c in cards})),
+    )
+    connectors = [c for c in stack.controls if isinstance(c, ft.Container) and c.width in (2, None) and c.height]
+    report.check("画了连接线", len(connectors) >= 2, str(len(connectors)))
 
     # 7. 父批次下拉刷新
     app.cell_line_field.value = "CELL_LINE_Y"

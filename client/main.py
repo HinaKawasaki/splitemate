@@ -205,6 +205,12 @@ class SplitMateApp:
         self.tree_detail = ft.Text(
             value="单击树上的节点，查看那次传代的原始数据", size=11, selectable=True
         )
+        self.depth_dd = ft.Dropdown(
+            label="显示层数",
+            width=120,
+            value="4",
+            options=[ft.dropdown.Option(key=str(n), text=f"{n} 代") for n in (2, 3, 4, 6, 10)],
+        )
         self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tree_rendered_ids: list[str] = []
         self.status_note = ft.TextField(label="状态备注（可选）", width=220)
@@ -345,6 +351,7 @@ class SplitMateApp:
             ft.Row(
                 [
                     self.tree_dd,
+                    self.depth_dd,
                     make_button("刷新批次", on_click=self.refresh_batches),
                     make_button("展开谱系", on_click=self.view_tree),
                 ],
@@ -724,33 +731,71 @@ class SplitMateApp:
             lines.append("【后代】（暂无）")
         return "\n".join(lines)
 
-    def _node_box(self, node: dict):
-        """一个批次节点：圆角卡片，颜色表示状态。"""
+    # 图谱布局常量
+    NODE_W = 200
+    NODE_H = 66
+    H_GAP = 26
+    V_GAP = 58
+
+    def _node_card(self, node: dict):
+        """两行卡片：第一行细胞系 + 编号，第二行时间 + 状态。"""
         status = str(node.get("status") or "ACTIVE")
         background, foreground = STATUS_COLORS.get(status, ("#F0F0F0", "#333333"))
-        passage = node.get("passage")
+        cell_line = str(node.get("cell_line") or "?")
+        batch_id = str(node.get("batch_id") or "?")
         created = str(node.get("created_at") or "")[:10]
         return ft.Container(
-            on_click=(lambda e, b=node.get("batch_id"): self.show_batch_detail(b)),
-            content=ft.Column(
-                [
-                    ft.Text(str(node.get("batch_id") or "?"), size=12, weight="bold", color=foreground),
-                    ft.Text(
-                        f'P{passage} · {STATUS_LABELS.get(status, status)}'
-                        + (f" · {created}" if created else ""),
-                        size=10,
-                        color=foreground,
-                    ),
-                ],
-                spacing=0,
-            ),
+            width=self.NODE_W,
+            height=self.NODE_H,
             padding=8,
             border_radius=8,
             bgcolor=background,
+            on_click=(lambda e, b=batch_id: self.show_batch_detail(b)),
+            content=ft.Column(
+                [
+                    ft.Text(
+                        f"{cell_line} · {batch_id}",
+                        size=9,
+                        weight="bold",
+                        color=foreground,
+                    ),
+                    ft.Text(
+                        f'{created} · {STATUS_LABELS.get(status, status)}',
+                        size=9,
+                        color=foreground,
+                    ),
+                ],
+                spacing=2,
+            ),
         )
 
+    def _connector(self, x1: int, y1: int, x2: int, y2: int) -> list:
+        """用细长容器画折线：先下、再横、再下。"""
+        color = "#C8C8C8"
+        thickness = 2
+        mid_y = y1 + (y2 - y1) // 2
+        segments = [
+            ft.Container(left=x1 - 1, top=y1, width=thickness, height=mid_y - y1, bgcolor=color),
+        ]
+        if x2 != x1:
+            segments.append(
+                ft.Container(
+                    left=min(x1, x2),
+                    top=mid_y,
+                    width=abs(x2 - x1),
+                    height=thickness,
+                    bgcolor=color,
+                )
+            )
+        segments.append(
+            ft.Container(
+                left=x2 - 1, top=mid_y, width=thickness, height=y2 - mid_y, bgcolor=color
+            )
+        )
+        return segments
+
     def _render_tree(self, data: dict) -> None:
-        """把节点与边画成一棵向下展开的树。"""
+        """分层布局：同一代的节点排成一行，父节点居中于子节点之上。"""
         nodes = {node["batch_id"]: node for node in data.get("nodes", [])}
         children: dict[str, list[str]] = {}
         parents: dict[str, list[str]] = {}
@@ -762,7 +807,7 @@ class SplitMateApp:
         self.tree_graph.controls.clear()
         self.tree_rendered_ids = []
 
-        # 根节点上方标出来源链（祖先），避免"不知道从哪来"
+        # 祖先链：根节点不在最上层时，给一行提示
         chain: list[str] = []
         cursor = root
         for _ in range(50):
@@ -776,28 +821,56 @@ class SplitMateApp:
                 ft.Text("来源：" + " ← ".join(chain), size=10, color="#666666")
             )
 
-        def walk(batch_id: str, prefix: str, is_last: bool, depth: int, seen: set) -> None:
-            if batch_id in seen:
-                return
-            seen.add(batch_id)
+        positions: dict[str, tuple[int, int]] = {}
+        cursor_x = [0]
+        visiting: set = set()
+
+        def place(batch_id: str, depth: int) -> int:
+            if batch_id in positions:
+                return positions[batch_id][0]
+            if batch_id in visiting:
+                return cursor_x[0]
+            visiting.add(batch_id)
+
+            kids = [k for k in children.get(batch_id, []) if k not in visiting]
+            if kids:
+                child_xs = [place(kid, depth + 1) for kid in kids]
+                x = (child_xs[0] + child_xs[-1]) // 2
+            else:
+                x = cursor_x[0]
+                cursor_x[0] += self.NODE_W + self.H_GAP
+
+            positions[batch_id] = (x, depth * (self.NODE_H + self.V_GAP))
             self.tree_rendered_ids.append(batch_id)
+            visiting.discard(batch_id)
+            return x
 
-            branch = "" if depth == 0 else ("└─ " if is_last else "├─ ")
-            self.tree_graph.controls.append(
-                ft.Row(
-                    [
-                        ft.Text(prefix + branch, font_family="monospace", size=12, color="#999999"),
-                        self._node_box(nodes.get(batch_id, {"batch_id": batch_id})),
-                    ],
-                    spacing=2,
+        place(root, 0)
+
+        width = max(x for x, _ in positions.values()) + self.NODE_W
+        height = max(y for _, y in positions.values()) + self.NODE_H
+
+        layer = ft.Stack(width=width, height=height)
+        for batch_id, (x, y) in positions.items():
+            for kid in children.get(batch_id, []):
+                if kid not in positions:
+                    continue
+                child_x, child_y = positions[kid]
+                layer.controls.extend(
+                    self._connector(
+                        x + self.NODE_W // 2,
+                        y + self.NODE_H,
+                        child_x + self.NODE_W // 2,
+                        child_y,
+                    )
                 )
-            )
-            next_prefix = prefix + ("   " if is_last else "│  ") if depth else ""
-            kids = children.get(batch_id, [])
-            for index, child in enumerate(kids):
-                walk(child, next_prefix, index == len(kids) - 1, depth + 1, seen)
+        for batch_id, (x, y) in positions.items():
+            card = self._node_card(nodes.get(batch_id, {"batch_id": batch_id}))
+            card.left = x
+            card.top = y
+            layer.controls.append(card)
 
-        walk(root, "", True, 0, set())
+        self.tree_graph.controls.append(layer)
 
     def show_batch_detail(self, batch_id: str) -> None:
         """点节点：显示该批次的元信息 + 产生它那次传代的完整数据。"""
@@ -859,7 +932,7 @@ class SplitMateApp:
             self.set_status("请先选择批次", error=True)
             return
         try:
-            data = self.api.get_tree(batch_id)
+            data = self.api.get_tree(batch_id, depth=int(self.depth_dd.value or 4))
         except ApiError as exc:
             self.set_status(str(exc), error=True)
             return
