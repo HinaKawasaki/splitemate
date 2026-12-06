@@ -125,7 +125,10 @@ class SplitMateApp:
     def __init__(self, page, api: SplitMateApi | None = None) -> None:
         self.page = page
         self.local = client_settings.load()
-        remembered = str(self.local.get("base_url") or "").strip()
+        # 网页版是多人共用一个进程，不能沿用别人存过的地址
+        is_web = bool(os.environ.get("SPLITEMATE_WEB"))
+        remembered = "" if is_web else str(self.local.get("base_url") or "").strip()
+        self.is_web = is_web
         self.api = api or SplitMateApi(remembered or DEFAULT_BASE_URL)
         self.state: dict = {"filename": None, "last_batch": None}
         self.batches_by_id: dict = {}
@@ -487,6 +490,8 @@ class SplitMateApp:
 
     def _remember_base_url(self, url: str) -> None:
         """把服务器地址存起来，下次启动不用重填（APK 场景尤其需要）。"""
+        if getattr(self, "is_web", False):
+            return  # 网页版不落盘，避免覆盖其他使用者的地址
         self.local["base_url"] = url
         if not client_settings.save(self.local):
             # 写不进去不影响使用，只是下次要重填

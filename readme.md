@@ -51,6 +51,34 @@ GitHub Releases 下载，国内网络可能只有十几 KB/s。如果下载太�
 
 没有图形界面时客户端会自动切到浏览器模式，默认 `http://127.0.0.1:8550`。
 
+## 手机访问（推荐先试这个）
+
+不用装 APK，浏览器就能用：
+
+```bash
+# 1. 服务端监听所有网卡
+SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
+
+# 2. 另开终端，起网页版客户端
+./run_client_web.sh
+```
+
+会打印 `手机浏览器打开：http://192.168.x.x:8550`。手机连同一个 WiFi 直接访问，
+在浏览器菜单里选「添加到主屏幕」，用起来和 App 差不多。
+
+> 网页版没有身份验证，只适合可信的内网环境。
+
+## 打包 APK（可选）
+
+不需要 Android Studio，但需要 Flutter SDK + Android SDK 命令行工具（约 2–3 GB）：
+
+1. 装 Flutter SDK
+2. `sdkmanager --licenses` 接受许可，安装 `platform-tools`、`platforms;android-34`、`build-tools`
+3. `flet build apk`
+
+两个注意点：安卓 9+ 默认禁止明文 HTTP（需在打包配置里允许 cleartext）；
+服务端必须监听 `0.0.0.0`。
+
 ## 配置
 
 | 内容 | 位置 | 谁改 |
