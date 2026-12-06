@@ -149,6 +149,51 @@ def main() -> int:
         actions = database.list_actions(batch_id=child)
         report.check("动作流水可读", bool(actions) and actions[0]["type"] == "SPLIT", str(actions))
 
+        # 批次状态与谱系
+        grandchild = database.generate_batch_id("CELL_LINE_X", 7, dt.date(2026, 12, 8))
+        database.record_passage(
+            batch_id=grandchild,
+            cell_line="CELL_LINE_X",
+            passage=7,
+            on_date=dt.date(2026, 12, 8),
+            parent_batch_id=child,
+            close_parent=True,
+            counts=good,
+            metrics=metrics,
+            verdict="OK",
+            details="Normal",
+            c2=c2_sun,
+            v2=50,
+            v1=recipe["v1"],
+            medium=recipe["medium"],
+        )
+        parent_status = (database.get_batch(child) or {}).get("status")
+        report.check("传代后父批次自动标为已用尽", parent_status == "CONSUMED", str(parent_status))
+
+        report.check("手动改状态成功", database.update_batch_status(child, "CONTAMINATED"))
+        report.check(
+            "状态已生效", (database.get_batch(child) or {}).get("status") == "CONTAMINATED"
+        )
+        try:
+            database.update_batch_status(child, "NOPE")
+            report.check("非法状态被拒", False, "竟然没报错")
+        except ValueError:
+            report.check("非法状态被拒", True)
+        report.check(
+            "未知批次返回 False", database.update_batch_status("NOT-EXIST", "DEAD") is False
+        )
+
+        tree = database.get_tree(child)
+        report.check(
+            "谱系含 3 个节点",
+            len(tree["nodes"]) == 3,
+            str([n["batch_id"] for n in tree["nodes"]]),
+        )
+        report.check("谱系含 2 条边", len(tree["edges"]) == 2, str(len(tree["edges"])))
+        report.check(
+            "谱系带状态标签", tree["status_labels"].get("CONSUMED") == "已用尽", ""
+        )
+
         # 旧表非空时必须拒绝迁移
         legacy_path = workdir / "legacy.db"
         handle = sqlite3.connect(legacy_path)

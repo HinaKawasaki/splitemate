@@ -30,6 +30,16 @@ from api_client import ApiError, SplitMateApi  # noqa: E402
 
 DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
 
+# 与 server/manage_database.py 保持一致
+STATUS_LABELS = {
+    "ACTIVE": "活跃",
+    "CONSUMED": "已用尽",
+    "DISCARDED": "已遗弃",
+    "CONTAMINATED": "污染",
+    "DEAD": "死亡",
+    "FROZEN": "已冻存",
+}
+
 # flet 0.2x: ft.colors / 1.x: ft.Colors
 COLORS = getattr(ft, "Colors", None) or getattr(ft, "colors", None)
 
@@ -152,6 +162,22 @@ class SplitMateApp:
             border_radius=8,
             visible=False,
         )
+        self.close_parent_check = ft.Checkbox(
+            label="传代后把父批次标记为「已用尽」", value=True
+        )
+        self.tree_dd = ft.Dropdown(
+            label="选择批次查看谱系",
+            width=360,
+            options=[ft.dropdown.Option(key="", text="（先刷新）")],
+            value="",
+        )
+        self.tree_text = ft.Text(
+            value="选择批次后点「查看谱系」",
+            size=12,
+            font_family="monospace",
+            selectable=True,
+        )
+        self.status_note = ft.TextField(label="状态备注（可选）", width=220)
         self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
         self.label_image = ft.Image(src="", width=340, visible=False)
         self.label_url_field = ft.TextField(
@@ -196,6 +222,7 @@ class SplitMateApp:
                 [
                     make_button("计算配方", on_click=self.do_calc),
                     make_button("生成标签并记录", on_click=lambda e: self.do_record()),
+                    self.close_parent_check,
                     self.force_button,
                 ]
             ),
@@ -222,6 +249,27 @@ class SplitMateApp:
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
+            ft.Divider(),
+            ft.Text("批次谱系", size=14, weight="bold"),
+            ft.Row(
+                [
+                    self.tree_dd,
+                    make_button("查看谱系", on_click=self.view_tree),
+                    self.status_note,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    make_button(
+                        f"标记{label}",
+                        on_click=(lambda e, s=key: self.set_batch_status(s)),
+                    )
+                    for key, label in STATUS_LABELS.items()
+                ],
+                wrap=True,
+            ),
+            self.tree_text,
         )
 
     # ---------------- 工具 ----------------
@@ -391,6 +439,7 @@ class SplitMateApp:
                     "parent_batch_id": self.parent_dd.value or None,
                     "operator": self.operator_field.value.strip(),
                     "note": self.note_field.value.strip(),
+                    "close_parent": bool(self.close_parent_check.value),
                 }
             )
         return payload
@@ -433,6 +482,81 @@ class SplitMateApp:
             self.page.update()
             self.set_status("未写入记录，可修正数据或强制记录", error=True)
 
+    def _format_tree(self, data: dict) -> str:
+        """把节点/边渲染成三段文字：当前、来源链、后代。"""
+        nodes = {node["batch_id"]: node for node in data.get("nodes", [])}
+        labels = data.get("status_labels") or STATUS_LABELS
+
+        parents: dict[str, list[str]] = {}
+        children: dict[str, list[str]] = {}
+        for edge in data.get("edges", []):
+            parents.setdefault(edge["to"], []).append(edge["from"])
+            children.setdefault(edge["from"], []).append(edge["to"])
+
+        def describe(batch_id: str) -> str:
+            node = nodes.get(batch_id, {})
+            status = labels.get(node.get("status", ""), node.get("status", "?"))
+            passage = node.get("passage")
+            suffix = f" · P{passage}" if passage is not None else ""
+            return f"{batch_id}{suffix} · {status}"
+
+        root = data["root"]
+        lines = [f"【当前】{describe(root)}"]
+
+        chain: list[str] = []
+        cursor = root
+        for _ in range(50):
+            ups = parents.get(cursor) or []
+            if not ups:
+                break
+            cursor = ups[0]
+            chain.append(describe(cursor))
+        lines.append("【来源】" + (" ← ".join(chain) if chain else "（无，首次传代）"))
+
+        descendants: list[str] = []
+        queue = [(root, 0)]
+        seen = {root}
+        while queue:
+            current, depth = queue.pop(0)
+            for child in children.get(current, []):
+                if child in seen:
+                    continue
+                seen.add(child)
+                descendants.append("  " * depth + f"→ {describe(child)}")
+                queue.append((child, depth + 1))
+        if descendants:
+            lines.append("【后代】\n" + "\n".join(descendants))
+        else:
+            lines.append("【后代】（暂无）")
+        return "\n".join(lines)
+
+    def view_tree(self, _event=None) -> None:
+        batch_id = (self.tree_dd.value or "").strip()
+        if not batch_id:
+            self.set_status("请先选择批次", error=True)
+            return
+        try:
+            data = self.api.get_tree(batch_id)
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.tree_text.value = self._format_tree(data)
+        self.page.update()
+
+    def set_batch_status(self, status: str) -> None:
+        batch_id = (self.tree_dd.value or "").strip()
+        if not batch_id:
+            self.set_status("请先选择批次", error=True)
+            return
+        try:
+            self.api.update_batch_status(batch_id, status, self.status_note.value or None)
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.set_status(f'批次 {batch_id} 已标记为 {STATUS_LABELS.get(status, status)}')
+        self.view_tree()
+        self.refresh_batches()
+
     def download_label(self, _event=None) -> None:
         if not self.state["filename"]:
             self.set_status("还没有生成标签", error=True)
@@ -469,6 +593,9 @@ class SplitMateApp:
         current = self.parent_dd.value
         self.batches_by_id = {batch["batch_id"]: batch for batch in batches}
         self.parent_dd.options = options
+        self.tree_dd.options = list(options)
+        if self.tree_dd.value not in [option.key for option in options]:
+            self.tree_dd.value = ""
         if current not in [option.key for option in options]:
             self.parent_dd.value = ""
         self.page.update()

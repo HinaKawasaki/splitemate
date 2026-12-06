@@ -105,6 +105,19 @@ DEFAULT_PROCESS_CONFIG = {
 
 ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "COUNT", "MEDIA_CHANGE", "QC")
 
+# 批次状态。注意区分「已用尽」（正常传代后丢弃）与「已遗弃」「污染」「死亡」，
+# 它们在排查事故时的含义完全不同，不要混成一个 DEAD。
+BATCH_STATUSES = ("ACTIVE", "CONSUMED", "DISCARDED", "CONTAMINATED", "DEAD", "FROZEN")
+
+BATCH_STATUS_LABELS = {
+    "ACTIVE": "活跃",
+    "CONSUMED": "已用尽",
+    "DISCARDED": "已遗弃",
+    "CONTAMINATED": "污染",
+    "DEAD": "死亡",
+    "FROZEN": "已冻存",
+}
+
 
 def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
@@ -461,6 +474,115 @@ class Database:
             current = parent
         return lineage
 
+    # ---------- 批次状态 ----------
+
+    def update_batch_status(self, batch_id: str, status: str, note: str | None = None) -> bool:
+        """改批次状态；批次不存在返回 False。"""
+        status = str(status).upper()
+        if status not in BATCH_STATUSES:
+            raise ValueError(
+                f"未知批次状态 {status}，可选：{', '.join(BATCH_STATUSES)}"
+            )
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "UPDATE batch SET status = ? WHERE batch_id = ?", (status, batch_id)
+            )
+            if cursor.rowcount == 0:
+                return False
+            if note is not None:
+                conn.execute("UPDATE batch SET note = ? WHERE batch_id = ?", (note, batch_id))
+        return True
+
+    # ---------- 谱系树 ----------
+
+    def _parents_of(self, batch_id: str) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT ai.batch_id AS batch_id, a.action_id, a.type, a.action_date "
+                "FROM action_batch ao "
+                "  JOIN action a ON a.action_id = ao.action_id "
+                "  JOIN action_batch ai ON ai.action_id = ao.action_id AND ai.role = 'INPUT' "
+                "WHERE ao.batch_id = ? AND ao.role = 'OUTPUT'",
+                (batch_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def _children_of(self, batch_id: str) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT ao.batch_id AS batch_id, a.action_id, a.type, a.action_date "
+                "FROM action_batch ai "
+                "  JOIN action a ON a.action_id = ai.action_id "
+                "  JOIN action_batch ao ON ao.action_id = ai.action_id AND ao.role = 'OUTPUT' "
+                "WHERE ai.batch_id = ? AND ai.role = 'INPUT'",
+                (batch_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_tree(self, batch_id: str, max_depth: int = 10) -> dict:
+        """以某个批次为中心，向上追祖先、向下追后代，返回节点与边。
+
+        不做预存树结构：每次都从 action_batch 现算，加新操作类型不用改这里。
+        """
+        nodes: dict[str, dict] = {}
+        edges: list[dict] = []
+        seen_edges: set[tuple] = set()
+
+        def add_node(bid: str) -> None:
+            if bid in nodes:
+                return
+            nodes[bid] = self.get_batch(bid) or {"batch_id": bid}
+
+        def add_edge(parent: str, child: str, info: dict) -> None:
+            key = (info["action_id"], parent, child)
+            if key in seen_edges:
+                return
+            seen_edges.add(key)
+            edges.append(
+                {
+                    "from": parent,
+                    "to": child,
+                    "action_id": info["action_id"],
+                    "type": info["type"],
+                    "date": info["action_date"],
+                }
+            )
+
+        add_node(batch_id)
+
+        # 向上
+        frontier = [batch_id]
+        for _ in range(max_depth):
+            nxt: list[str] = []
+            for bid in frontier:
+                for parent in self._parents_of(bid):
+                    add_node(parent["batch_id"])
+                    add_edge(parent["batch_id"], bid, parent)
+                    nxt.append(parent["batch_id"])
+            frontier = nxt
+            if not frontier:
+                break
+
+        # 向下
+        frontier = [batch_id]
+        for _ in range(max_depth):
+            nxt = []
+            for bid in frontier:
+                for child in self._children_of(bid):
+                    add_node(child["batch_id"])
+                    add_edge(bid, child["batch_id"], child)
+                    nxt.append(child["batch_id"])
+            frontier = nxt
+            if not frontier:
+                break
+
+        return {
+            "root": batch_id,
+            "nodes": sorted(nodes.values(), key=lambda n: (n.get("created_at") or "", n["batch_id"])),
+            "edges": edges,
+            "status_labels": BATCH_STATUS_LABELS,
+        }
+
     # ---------- 传代记录（一个业务动作，落在一次事务里） ----------
 
     def record_passage(
@@ -473,6 +595,7 @@ class Database:
         operator: str = "",
         note: str = "",
         parent_batch_id: str | None = None,
+        close_parent: bool = False,
         counts,
         metrics: dict,
         verdict: str,
@@ -516,6 +639,12 @@ class Database:
                 "VALUES (?, ?, 'OUTPUT')",
                 (action_id, batch_id),
             )
+            if close_parent and parent_batch_id:
+                # 正常传代后原瓶通常被丢弃：标为「已用尽」而不是「死亡」
+                conn.execute(
+                    "UPDATE batch SET status = 'CONSUMED' WHERE batch_id = ?",
+                    (parent_batch_id,),
+                )
             conn.execute(
                 "INSERT INTO count_record("
                 " action_id, batch_id, raw_counts_json, avg_density, rd, cv, range_value,"

@@ -353,6 +353,31 @@ def get_batch(batch_id: str):
     )
 
 
+@app.patch("/api/batches/<batch_id>")
+@api_route
+def update_batch(batch_id: str):
+    payload = _payload()
+    status = str(payload.get("status") or "").strip().upper()
+    if not status:
+        raise ValueError("缺少 status")
+    note = payload.get("note")
+    updated = get_db().update_batch_status(batch_id, status, note)
+    if not updated:
+        return jsonify({"ok": False, "error": f"批次不存在：{batch_id}"}), 404
+    return jsonify({"ok": True, "batch": get_db().get_batch(batch_id)})
+
+
+@app.get("/api/tree/<batch_id>")
+@api_route
+def get_tree(batch_id: str):
+    try:
+        depth = int(request.args.get("depth", 10))
+    except ValueError:
+        raise ValueError("depth 必须是整数") from None
+    tree = get_db().get_tree(batch_id, max_depth=max(1, min(depth, 50)))
+    return jsonify({"ok": True, **tree})
+
+
 # --------------------------------------------------------------------------
 # 传代
 # --------------------------------------------------------------------------
@@ -400,6 +425,7 @@ def create_passage():
         )
         return jsonify(response)
 
+    close_parent = bool(payload.get("close_parent"))
     operator = str(payload.get("operator") or "").strip()
     note = str(payload.get("note") or "").strip()
     parent_batch_id = str(payload.get("parent_batch_id") or "").strip() or None
@@ -450,6 +476,7 @@ def create_passage():
             operator=operator,
             note=note,
             parent_batch_id=parent_batch_id,
+            close_parent=close_parent,
             counts=data["counts"],
             metrics=data["reliability"]["metrics"],
             verdict="OK" if data["reliability"]["ok"] else "FORCED",

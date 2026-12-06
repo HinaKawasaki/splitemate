@@ -153,6 +153,22 @@ def main() -> int:
         "未通过时红色横条", app.verdict_banner.bgcolor == "#FFEBEE", str(app.verdict_banner.bgcolor)
     )
 
+    # 6.7 谱系视图与状态标记
+    tree_candidates = [option.key for option in app.tree_dd.options if option.key]
+    report.check("谱系下拉已填充", bool(tree_candidates), str(tree_candidates[:2]))
+    if tree_candidates:
+        app.tree_dd.value = tree_candidates[0]
+        app.view_tree()
+        report.check(
+            "谱系文本含当前批次", "【当前】" in app.tree_text.value, app.tree_text.value[:80]
+        )
+        report.check(
+            "谱系文本含来源与后代",
+            "【来源】" in app.tree_text.value and "【后代】" in app.tree_text.value,
+        )
+        app.set_batch_status("CONTAMINATED")
+        report.check("状态标记成功", "已标记为" in app.status_text.value, app.status_text.value)
+
     # 7. 父批次下拉刷新
     app.cell_line_field.value = "CELL_LINE_Y"
     app.counts_field.value = "2.5 2.55"

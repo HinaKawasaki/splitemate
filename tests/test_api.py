@@ -234,6 +234,27 @@ def main() -> int:
     )
     report.check("表单越界值被拒", response.status_code == 400, str(response.status_code))
 
+    # 17. 批次状态与谱系树
+    target = created["batch_id"]
+    response = requests.patch(
+        f"{base}/api/batches/{target}", json={"status": "CONTAMINATED"}, timeout=10
+    )
+    report.check("改状态 200", response.status_code == 200, str(response.status_code))
+    report.check("状态已生效", response.json()["batch"]["status"] == "CONTAMINATED")
+
+    response = requests.patch(f"{base}/api/batches/{target}", json={"status": "NOPE"}, timeout=10)
+    report.check("非法状态 400", response.status_code == 400, str(response.status_code))
+    response = requests.patch(
+        f"{base}/api/batches/NOT-EXIST", json={"status": "DEAD"}, timeout=10
+    )
+    report.check("未知批次 404", response.status_code == 404, str(response.status_code))
+
+    response = requests.get(f"{base}/api/tree/{target}", timeout=10)
+    tree = response.json()
+    report.check("谱系树有节点", len(tree.get("nodes", [])) >= 2, str(len(tree.get("nodes", []))))
+    report.check("谱系树有边", len(tree.get("edges", [])) >= 1, str(len(tree.get("edges", []))))
+    report.check("谱系树带状态标签", bool(tree.get("status_labels")), "")
+
     return report.summary()
 
 

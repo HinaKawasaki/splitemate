@@ -64,6 +64,15 @@ class SplitMateApi:
     def get_batch(self, batch_id: str) -> dict:
         return self._request("GET", f"/api/batches/{batch_id}")
 
+    def update_batch_status(self, batch_id: str, status: str, note: str | None = None) -> dict:
+        payload: dict = {"status": status}
+        if note is not None:
+            payload["note"] = note
+        return self._request("PATCH", f"/api/batches/{batch_id}", json=payload)
+
+    def get_tree(self, batch_id: str, depth: int = 10) -> dict:
+        return self._request("GET", f"/api/tree/{batch_id}", params={"depth": depth})
+
     def passage_calc(
         self,
         raw_counts,
@@ -102,6 +111,7 @@ class SplitMateApi:
         mix_type: str | None = None,
         additive: str = "",
         force: bool = False,
+        close_parent: bool = False,
     ) -> dict:
         payload = {
             "raw_counts": raw_counts,
@@ -113,6 +123,7 @@ class SplitMateApi:
             "note": note,
             "additive": additive,
             "force": force,
+            "close_parent": close_parent,
         }
         if date:
             payload["date"] = date
