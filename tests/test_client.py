@@ -57,7 +57,7 @@ def main() -> int:
     page = MockPage()
     app = client_main.SplitMateApp(page, SplitMateApi(api_base()))
 
-    report.check("界面已挂载", len(page.controls) >= 10, f"{len(page.controls)} 个控件")
+    report.check("界面已挂载", len(page.controls) >= 3, f"{len(page.controls)} 个控件")
     report.check("启动即连上服务", "已连接" in app.status_text.value, app.status_text.value)
     report.check("批次下拉已填充", len(app.parent_dd.options) >= 2, f"{len(app.parent_dd.options)} 项")
 
@@ -160,11 +160,18 @@ def main() -> int:
         app.tree_dd.value = tree_candidates[0]
         app.view_tree()
         report.check(
-            "谱系文本含当前批次", "【当前】" in app.tree_text.value, app.tree_text.value[:80]
+            "谱系画出节点", len(app.tree_rendered_ids) >= 1, str(app.tree_rendered_ids[:3])
         )
         report.check(
-            "谱系文本含来源与后代",
-            "【来源】" in app.tree_text.value and "【后代】" in app.tree_text.value,
+            "根节点是被选批次",
+            bool(app.tree_rendered_ids) and app.tree_rendered_ids[0] == app.tree_dd.value,
+            str(app.tree_rendered_ids[:2]),
+        )
+        report.check("自动切到谱系视图", app.current_view == "tree", app.current_view)
+        app.switch_view("passage")
+        report.check("可切回传代视图", app.current_view == "passage", app.current_view)
+        report.check(
+            "导航高亮当前项", app.nav_buttons["passage"].disabled is True
         )
         app.set_batch_status("CONTAMINATED")
         report.check("状态标记成功", "已标记为" in app.status_text.value, app.status_text.value)

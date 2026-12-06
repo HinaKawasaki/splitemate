@@ -40,6 +40,16 @@ STATUS_LABELS = {
     "FROZEN": "已冻存",
 }
 
+
+# 状态配色：(底色, 字色)。灰色表示"已经不在养了"，但污染/死亡的文字用红色区分开。
+STATUS_COLORS = {
+    "ACTIVE": ("#E8F5E9", "#1B5E20"),
+    "FROZEN": ("#E3F2FD", "#0D47A1"),
+    "CONSUMED": ("#F0F0F0", "#616161"),
+    "DISCARDED": ("#F0F0F0", "#757575"),
+    "CONTAMINATED": ("#F0F0F0", "#B71C1C"),
+    "DEAD": ("#F0F0F0", "#B71C1C"),
+}
 # flet 0.2x: ft.colors / 1.x: ft.Colors
 COLORS = getattr(ft, "Colors", None) or getattr(ft, "colors", None)
 
@@ -171,12 +181,8 @@ class SplitMateApp:
             options=[ft.dropdown.Option(key="", text="（先刷新）")],
             value="",
         )
-        self.tree_text = ft.Text(
-            value="选择批次后点「查看谱系」",
-            size=12,
-            font_family="monospace",
-            selectable=True,
-        )
+        self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
+        self.tree_rendered_ids: list[str] = []
         self.status_note = ft.TextField(label="状态备注（可选）", width=220)
         self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
         self.label_image = ft.Image(src="", width=340, visible=False)
@@ -189,27 +195,60 @@ class SplitMateApp:
 
     def _build_layout(self) -> None:
         safe_set(self.page, "title", "SplitMate")
-        safe_set(self.page, "padding", 16)
+        safe_set(self.page, "padding", 12)
         safe_set(self.page, "scroll", ft.ScrollMode.AUTO)
+
+        self.nav_buttons: dict = {}
+        nav_column = ft.Column(spacing=6)
+        for key, label in (("passage", "传代计算"), ("tree", "批次谱系")):
+            button = make_button(label, on_click=(lambda e, k=key: self.switch_view(k)))
+            self.nav_buttons[key] = button
+            nav_column.controls.append(button)
+
+        self.views = {
+            "passage": ft.Column(self._passage_controls(), spacing=8),
+            "tree": ft.Column(self._tree_controls(), spacing=8),
+        }
+        self.content = ft.Container(content=self.views["passage"], expand=True, padding=12)
+        self.current_view = "passage"
+        self.nav_buttons["passage"].disabled = True
+
+        nav_box = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text("SplitMate", size=15, weight="bold"),
+                    ft.Divider(height=8),
+                    nav_column,
+                ],
+                spacing=6,
+            ),
+            width=170,
+            bgcolor="#F4F4F6",
+            padding=10,
+            border_radius=10,
+        )
 
         self.page.add(
             ft.Row(
                 [
-                    ft.Text("SplitMate", size=22, weight="bold"),
+                    ft.Text("SplitMate", size=20, weight="bold"),
                     ft.Container(expand=True),
                     self.status_text,
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
+            ft.Divider(height=8),
             ft.Row(
-                [
-                    self.base_url_field,
-                    make_button("测试连接", on_click=self.test_connection),
-                    make_button("应用地址", on_click=self.apply_base_url),
-                ]
+                [nav_box, self.content],
+                expand=True,
+                vertical_alignment=ft.CrossAxisAlignment.START,
             ),
-            ft.Divider(),
-            ft.Text("传代输入", size=14, weight="bold"),
+        )
+
+    def _passage_controls(self) -> list:
+        """传代计算视图的控件（顺序即界面顺序）。"""
+        return [
+            ft.Text("传代计算", size=16, weight="bold"),
             ft.Row([self.parent_dd], wrap=True),
             ft.Row(
                 [self.cell_line_field, self.passage_field, self.date_field, self.volume_field],
@@ -224,17 +263,15 @@ class SplitMateApp:
                     make_button("生成标签并记录", on_click=lambda e: self.do_record()),
                     self.close_parent_check,
                     self.force_button,
-                ]
+                ],
+                wrap=True,
             ),
-            ft.Divider(),
+            ft.Divider(height=8),
             self.verdict_banner,
             ft.Row(
                 [
                     ft.Column(
-                        [
-                            ft.Text("结果", size=14, weight="bold"),
-                            self.result_column,
-                        ],
+                        [ft.Text("结果", size=14, weight="bold"), self.result_column],
                         width=600,
                     ),
                     ft.Column(
@@ -249,28 +286,54 @@ class SplitMateApp:
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
-            ft.Divider(),
-            ft.Text("批次谱系", size=14, weight="bold"),
+        ]
+
+    def _tree_controls(self) -> list:
+        """批次谱系视图的控件。"""
+        status_buttons = ft.Row(
+            [
+                make_button(
+                    f"标记{label}",
+                    on_click=(lambda e, s=key: self.set_batch_status(s)),
+                )
+                for key, label in STATUS_LABELS.items()
+            ],
+            wrap=True,
+        )
+        return [
+            ft.Text("批次谱系", size=16, weight="bold"),
+            ft.Text(
+                "选一个批次作为根节点，向下展开后代。"
+                "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。",
+                size=11,
+            ),
             ft.Row(
                 [
                     self.tree_dd,
-                    make_button("查看谱系", on_click=self.view_tree),
-                    self.status_note,
+                    make_button("刷新批次", on_click=self.refresh_batches),
+                    make_button("展开谱系", on_click=self.view_tree),
                 ],
                 wrap=True,
             ),
-            ft.Row(
-                [
-                    make_button(
-                        f"标记{label}",
-                        on_click=(lambda e, s=key: self.set_batch_status(s)),
-                    )
-                    for key, label in STATUS_LABELS.items()
-                ],
-                wrap=True,
+            ft.Row([self.status_note], wrap=True),
+            status_buttons,
+            ft.Container(
+                content=self.tree_graph,
+                padding=12,
+                border_radius=10,
+                bgcolor="#FAFAFA",
+                height=520,
             ),
-            self.tree_text,
-        )
+        ]
+
+    def switch_view(self, name: str) -> None:
+        if name not in self.views:
+            return
+        self.content.content = self.views[name]
+        for key, button in self.nav_buttons.items():
+            button.disabled = key == name
+        self.current_view = name
+        self.page.update()
 
     # ---------------- 工具 ----------------
 
@@ -530,7 +593,81 @@ class SplitMateApp:
             lines.append("【后代】（暂无）")
         return "\n".join(lines)
 
-    def view_tree(self, _event=None) -> None:
+    def _node_box(self, node: dict):
+        """一个批次节点：圆角卡片，颜色表示状态。"""
+        status = str(node.get("status") or "ACTIVE")
+        background, foreground = STATUS_COLORS.get(status, ("#F0F0F0", "#333333"))
+        passage = node.get("passage")
+        created = str(node.get("created_at") or "")[:10]
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Text(str(node.get("batch_id") or "?"), size=12, weight="bold", color=foreground),
+                    ft.Text(
+                        f'P{passage} · {STATUS_LABELS.get(status, status)}'
+                        + (f" · {created}" if created else ""),
+                        size=10,
+                        color=foreground,
+                    ),
+                ],
+                spacing=0,
+            ),
+            padding=8,
+            border_radius=8,
+            bgcolor=background,
+        )
+
+    def _render_tree(self, data: dict) -> None:
+        """把节点与边画成一棵向下展开的树。"""
+        nodes = {node["batch_id"]: node for node in data.get("nodes", [])}
+        children: dict[str, list[str]] = {}
+        parents: dict[str, list[str]] = {}
+        for edge in data.get("edges", []):
+            children.setdefault(edge["from"], []).append(edge["to"])
+            parents.setdefault(edge["to"], []).append(edge["from"])
+
+        root = data["root"]
+        self.tree_graph.controls.clear()
+        self.tree_rendered_ids = []
+
+        # 根节点上方标出来源链（祖先），避免"不知道从哪来"
+        chain: list[str] = []
+        cursor = root
+        for _ in range(50):
+            ups = parents.get(cursor) or []
+            if not ups:
+                break
+            cursor = ups[0]
+            chain.append(cursor)
+        if chain:
+            self.tree_graph.controls.append(
+                ft.Text("来源：" + " ← ".join(chain), size=10, color="#666666")
+            )
+
+        def walk(batch_id: str, prefix: str, is_last: bool, depth: int, seen: set) -> None:
+            if batch_id in seen:
+                return
+            seen.add(batch_id)
+            self.tree_rendered_ids.append(batch_id)
+
+            branch = "" if depth == 0 else ("└─ " if is_last else "├─ ")
+            self.tree_graph.controls.append(
+                ft.Row(
+                    [
+                        ft.Text(prefix + branch, font_family="monospace", size=12, color="#999999"),
+                        self._node_box(nodes.get(batch_id, {"batch_id": batch_id})),
+                    ],
+                    spacing=2,
+                )
+            )
+            next_prefix = prefix + ("   " if is_last else "│  ") if depth else ""
+            kids = children.get(batch_id, [])
+            for index, child in enumerate(kids):
+                walk(child, next_prefix, index == len(kids) - 1, depth + 1, seen)
+
+        walk(root, "", True, 0, set())
+
+    def view_tree(self, _event=None, silent: bool = False) -> None:
         batch_id = (self.tree_dd.value or "").strip()
         if not batch_id:
             self.set_status("请先选择批次", error=True)
@@ -540,8 +677,11 @@ class SplitMateApp:
         except ApiError as exc:
             self.set_status(str(exc), error=True)
             return
-        self.tree_text.value = self._format_tree(data)
-        self.page.update()
+        self._render_tree(data)
+        if self.current_view != "tree":
+            self.switch_view("tree")
+        if not silent:
+            self.set_status(f"已展开 {len(self.tree_rendered_ids)} 个批次")
 
     def set_batch_status(self, status: str) -> None:
         batch_id = (self.tree_dd.value or "").strip()
@@ -554,7 +694,7 @@ class SplitMateApp:
             self.set_status(str(exc), error=True)
             return
         self.set_status(f'批次 {batch_id} 已标记为 {STATUS_LABELS.get(status, status)}')
-        self.view_tree()
+        self.view_tree(silent=True)
         self.refresh_batches()
 
     def download_label(self, _event=None) -> None:
