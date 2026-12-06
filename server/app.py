@@ -714,5 +714,19 @@ if __name__ == "__main__":
     bind_host, bind_port = _resolve_bind()
     _check_port_available(bind_host, bind_port)
     conf = settings_module.get_settings().server
-    print(f"SplitMate 已启动：http://{bind_host}:{bind_port}   工艺设置页 /settings")
+    import socket as _socket
+
+    shown = "127.0.0.1" if bind_host in ("0.0.0.0", "::") else bind_host
+    print(f"SplitMate 已启动：http://{shown}:{bind_port}   工艺设置页 /settings")
+    if bind_host in ("0.0.0.0", "::"):
+        lan_ip = ""
+        try:
+            # UDP connect 不会真的发包，只用来让内核选出出口网卡地址
+            with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as probe:
+                probe.connect(("8.8.8.8", 80))
+                lan_ip = probe.getsockname()[0]
+        except OSError:
+            lan_ip = ""
+        if lan_ip and not lan_ip.startswith("127."):
+            print(f"局域网访问：http://{lan_ip}:{bind_port}（手机同一 WiFi 可用）")
     app.run(host=bind_host, port=bind_port, debug=bool(conf["debug"]))
