@@ -18,7 +18,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import re
 import sqlite3
+import string
 import threading
 from contextlib import contextmanager
 from pathlib import Path
@@ -100,7 +102,8 @@ DEFAULT_PROCESS_CONFIG = {
     "qc.rd.warn": "0.25",
     "qc.cv.normal": "0.15",
     "qc.cv.warn": "0.25",
-    "batch.id_template": "{cell_line}-P{passage}-{date}-{seq:02d}",
+    "batch.id_template": "{type}{cell_line}-P{passage}-{date}-{seq:02d}",
+    "batch.default_type": "",
 }
 
 ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "COUNT", "MEDIA_CHANGE", "QC")
@@ -108,6 +111,61 @@ ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "CO
 # 批次状态。注意区分「已用尽」（正常传代后丢弃）与「已遗弃」「污染」「死亡」，
 # 它们在排查事故时的含义完全不同，不要混成一个 DEAD。
 BATCH_STATUSES = ("ACTIVE", "CONSUMED", "DISCARDED", "CONTAMINATED", "DEAD", "FROZEN")
+
+# 批次编号模板可用的占位符。只允许这一组，避免用户塞进奇奇怪怪的表达式。
+BATCH_ID_FIELDS = (
+    "type",       # 培养类型，如 SUSP / ADH
+    "cell_line",  # 细胞系
+    "passage",    # 代次
+    "date",       # 20261206
+    "yy",         # 26
+    "mm",         # 12
+    "dd",         # 06
+    "seq",        # 当日流水号
+    "operator",   # 操作人
+)
+
+# 允许的格式说明，例如 {seq:02d}、{passage:>3d}
+_BATCH_ID_SPEC = re.compile(r"^[<>=^]?0?[0-9]*[dD]?$")
+
+
+def validate_batch_template(template: str) -> list[str]:
+    """校验模板，返回其中用到的占位符列表；不合法时抛 ValueError。"""
+    template = str(template or "")
+    if not template.strip():
+        raise ValueError("批次编号模板不能为空")
+
+    fields: list[str] = []
+    for _literal, field, spec, conversion in string.Formatter().parse(template):
+        if field is None:
+            continue
+        if conversion:
+            raise ValueError("模板不支持 !r / !s 这类转换")
+        if "." in field or "[" in field:
+            raise ValueError("模板不支持属性访问或下标，只能直接用占位符名")
+        if field not in BATCH_ID_FIELDS:
+            raise ValueError(
+                f"未知占位符 {{{field}}}；可用："
+                + "、".join("{" + name + "}" for name in BATCH_ID_FIELDS)
+            )
+        if spec and not _BATCH_ID_SPEC.match(spec):
+            raise ValueError(f"不支持的格式 {{{field}:{spec}}}，一般只用 {{seq:02d}} 这种补零即可")
+        if field not in fields:
+            fields.append(field)
+
+    if not fields:
+        raise ValueError("模板里至少要有一个占位符，否则批次号永远不变")
+    return fields
+
+
+def render_batch_template(template: str, values: dict) -> str:
+    """按模板渲染；先校验再格式化，把报错变成能看懂的提示。"""
+    validate_batch_template(template)
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError, ValueError) as exc:
+        raise ValueError(f"批次编号模板无法渲染：{exc}") from exc
+
 
 BATCH_STATUS_LABELS = {
     "ACTIVE": "活跃",
@@ -346,25 +404,93 @@ class Database:
             rows = conn.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
-    def generate_batch_id(
-        self, cell_line: str, passage: int, on_date=None, template: str | None = None
-    ) -> str:
-        """按工艺表中的模板生成唯一批次号，冲突时 seq 递增。"""
+    def get_batch_template(self, operator: str = "", on_date=None) -> str:
+        """取批次编号模板：优先用该操作人自己的，否则用全局的。
+
+        这样多人共用一个服务端时，每个人可以有各自的编号习惯。
+        """
         day = _to_date(on_date)
-        template = template or self.get_process_config("batch.id_template", day)
-        if not template:
-            template = DEFAULT_PROCESS_CONFIG["batch.id_template"]
-        slug = "".join(ch for ch in cell_line.strip() if ch.isalnum() or ch in "-_") or "CELL"
-        for seq in range(1, 1000):
-            candidate = template.format(
-                cell_line=slug,
+        operator = str(operator or "").strip()
+        if operator:
+            per_person = self.get_process_config(f"batch.id_template.{operator}", day)
+            if per_person:
+                return per_person
+        return (
+            self.get_process_config("batch.id_template", day)
+            or DEFAULT_PROCESS_CONFIG["batch.id_template"]
+        )
+
+    def render_batch_id(
+        self,
+        template: str,
+        *,
+        cell_line: str,
+        passage: int,
+        on_date=None,
+        seq: int = 1,
+        culture_type: str = "",
+        operator: str = "",
+    ) -> str:
+        """按模板渲染一个批次号（只渲染，不查重）。"""
+        day = _to_date(on_date)
+        slug = "".join(ch for ch in str(cell_line).strip() if ch.isalnum() or ch in "-_") or "CELL"
+        values = {
+            "type": culture_type,
+            "cell_line": slug,
+            "passage": passage,
+            "date": day.strftime("%Y%m%d"),
+            "yy": day.strftime("%y"),
+            "mm": day.strftime("%m"),
+            "dd": day.strftime("%d"),
+            "seq": seq,
+            "operator": operator,
+        }
+        return render_batch_template(template, values)
+
+    def generate_batch_id(
+        self,
+        cell_line: str,
+        passage: int,
+        on_date=None,
+        template: str | None = None,
+        culture_type: str = "",
+        operator: str = "",
+    ) -> str:
+        """按模板生成唯一批次号，冲突时 seq 递增。"""
+        day = _to_date(on_date)
+        template = template or self.get_batch_template(operator, day)
+        fields = validate_batch_template(template)
+
+        if "seq" not in fields:
+            # 没有序号就一定重复，早点说清楚，别让用户等到第二次传代才炸
+            candidate = self.render_batch_id(
+                template,
+                cell_line=cell_line,
                 passage=passage,
-                date=day.strftime("%Y%m%d"),
+                on_date=day,
+                culture_type=culture_type,
+                operator=operator,
+            )
+            if self.batch_exists(candidate):
+                raise ValueError(
+                    f"模板 {template} 不含 {{seq}}，同一组合只能生成一个编号，"
+                    "而它已被占用；请在模板里加上 {seq:02d}"
+                )
+            return candidate
+
+        for seq in range(1, 1000):
+            candidate = self.render_batch_id(
+                template,
+                cell_line=cell_line,
+                passage=passage,
+                on_date=day,
                 seq=seq,
+                culture_type=culture_type,
+                operator=operator,
             )
             if not self.batch_exists(candidate):
                 return candidate
-        raise RuntimeError(f"批次号生成失败：模板 {template} 已用尽 seq 1..999")
+        raise ValueError(f"批次号生成失败：模板 {template} 已用尽 seq 1..999")
 
     def create_batch(
         self,

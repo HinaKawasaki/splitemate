@@ -255,6 +255,29 @@ def main() -> int:
     report.check("谱系树有边", len(tree.get("edges", [])) >= 1, str(len(tree.get("edges", []))))
     report.check("谱系树带状态标签", bool(tree.get("status_labels")), "")
 
+    # 18. 批次编号预览
+    response = requests.post(
+        f"{base}/api/batch-id/preview",
+        json={"cell_line": "CELL_LINE_X", "passage": 5, "culture_type": "SUSP", "date": "2026-12-09"},
+        timeout=10,
+    )
+    preview = response.json()
+    report.check("编号预览 200", response.status_code == 200, str(response.status_code))
+    report.check("预览返回编号", bool(preview.get("next_id")), str(preview.get("next_id")))
+    report.check(
+        "预览含培养类型",
+        "SUSP" in str(preview.get("next_id")),
+        str(preview.get("next_id")),
+    )
+    report.check("预览返回可用占位符", "seq" in (preview.get("available_fields") or []))
+
+    response = requests.post(
+        f"{base}/api/batch-id/preview",
+        json={"template": "{bad}", "cell_line": "X", "passage": 1},
+        timeout=10,
+    )
+    report.check("非法模板 400", response.status_code == 400, str(response.status_code))
+
     return report.summary()
 
 

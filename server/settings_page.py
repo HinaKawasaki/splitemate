@@ -76,9 +76,13 @@ $weekday_fields
       <input name="batch.id_template" value="$batch_template">
     </label>
     <p class="hint">
-      可用占位符：<code>{cell_line}</code> <code>{passage}</code>
-      <code>{date}</code> <code>{seq:02d}</code>
+      可用占位符：<code>{type}</code> <code>{cell_line}</code> <code>{passage}</code>
+      <code>{date}</code> <code>{yy}</code> <code>{mm}</code> <code>{dd}</code>
+      <code>{seq:02d}</code> <code>{operator}</code>
     </p>
+    <label>默认培养类型（填进 {type}）
+      <input name="batch.default_type" value="$batch_default_type">
+    </label>
   </fieldset>
 
   <fieldset>
@@ -157,6 +161,7 @@ def render(
         cv_normal=escape(str(config.get("qc.cv.normal", ""))),
         cv_warn=escape(str(config.get("qc.cv.warn", ""))),
         batch_template=escape(str(config.get("batch.id_template", ""))),
+        batch_default_type=escape(str(config.get("batch.default_type", ""))),
         on_date=escape(on_date),
         operator=escape(operator),
         recent_table=recent_table,

@@ -194,6 +194,45 @@ def main() -> int:
             "谱系带状态标签", tree["status_labels"].get("CONSUMED") == "已用尽", ""
         )
 
+        # 批次编号模板
+        report.check(
+            "模板占位符解析",
+            db_module.validate_batch_template("{type}{date}-{seq:02d}")
+            == ["type", "date", "seq"],
+        )
+        rendered = database.render_batch_id(
+            "{type}{date}-{seq:02d}",
+            cell_line="CELL_LINE_X",
+            passage=3,
+            on_date=dt.date(2026, 12, 6),
+            seq=3,
+            culture_type="SUSP",
+        )
+        report.check("自定义模板渲染", rendered == "SUSP20261206-03", rendered)
+
+        for bad in ("{nope}", "{seq!r}", "{seq.__class__}", "NO_FIELD", "{seq:{x}}"):
+            try:
+                db_module.validate_batch_template(bad)
+                report.check(f"非法模板被拒 {bad}", False, "竟然通过了")
+            except ValueError:
+                report.check(f"非法模板被拒 {bad}", True)
+
+        database.set_process_config(
+            "batch.id_template", "{type}-{date}", effective_from="2026-12-06"
+        )
+        no_seq = database.generate_batch_id(
+            "CELL_LINE_X", 3, dt.date(2026, 12, 6), culture_type="SUSP"
+        )
+        report.check("无 seq 模板首次可用", no_seq == "SUSP-20261206", no_seq)
+        database.create_batch(no_seq, "CELL_LINE_X", 3)
+        try:
+            database.generate_batch_id(
+                "CELL_LINE_X", 3, dt.date(2026, 12, 6), culture_type="SUSP"
+            )
+            report.check("无 seq 模板重复时报错", False, "竟然没报错")
+        except ValueError as exc:
+            report.check("无 seq 模板重复时报错", "不含 {seq}" in str(exc), str(exc))
+
         # 旧表非空时必须拒绝迁移
         legacy_path = workdir / "legacy.db"
         handle = sqlite3.connect(legacy_path)

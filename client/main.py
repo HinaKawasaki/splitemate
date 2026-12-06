@@ -157,6 +157,9 @@ class SplitMateApp:
             label="配比文本（留空自动生成）", value="", width=260, hint_text="如 30.4+19.6"
         )
         self.additive_field = ft.TextField(label="添加物", value="", width=180)
+        self.culture_type_field = ft.TextField(
+            label="培养类型（填进编号的 {type}）", value="", width=220
+        )
         self.parent_dd = ft.Dropdown(
             label="父批次（先选这个，会自动带出细胞系与代次）",
             width=360,
@@ -255,11 +258,15 @@ class SplitMateApp:
                 wrap=True,
             ),
             self.counts_field,
-            ft.Row([self.density_field, self.mix_field, self.additive_field], wrap=True),
+            ft.Row(
+                [self.density_field, self.mix_field, self.additive_field, self.culture_type_field],
+                wrap=True,
+            ),
             ft.Row([self.operator_field, self.note_field], wrap=True),
             ft.Row(
                 [
                     make_button("计算配方", on_click=self.do_calc),
+                    make_button("预览批次号", on_click=self.preview_batch_id),
                     make_button("生成标签并记录", on_click=lambda e: self.do_record()),
                     self.close_parent_check,
                     self.force_button,
@@ -482,6 +489,7 @@ class SplitMateApp:
             "target_volume_ml": volume,
             "date": self.date_field.value.strip() or None,
             "additive": self.additive_field.value.strip(),
+            "culture_type": self.culture_type_field.value.strip(),
         }
         if self.density_field.value.strip():
             payload["target_density"] = float(self.density_field.value)
@@ -696,6 +704,24 @@ class SplitMateApp:
         self.set_status(f'批次 {batch_id} 已标记为 {STATUS_LABELS.get(status, status)}')
         self.view_tree(silent=True)
         self.refresh_batches()
+
+    def preview_batch_id(self, _event=None) -> None:
+        """按当前工艺模板算一下"这批会生成什么编号"，不写库。"""
+        try:
+            data = self.api.preview_batch_id(
+                cell_line=self.cell_line_field.value.strip(),
+                passage=int(self.passage_field.value or 1),
+                culture_type=self.culture_type_field.value.strip(),
+                operator=self.operator_field.value.strip(),
+                date=self.date_field.value.strip() or None,
+            )
+        except ValueError:
+            self.set_status("传代代次必须是整数", error=True)
+            return
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.set_status(f'下一个编号：{data.get("next_id")}（模板 {data.get("template")}）')
 
     def download_label(self, _event=None) -> None:
         if not self.state["filename"]:

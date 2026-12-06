@@ -82,11 +82,13 @@ class SplitMateApi:
         target_density: float | None = None,
         mix_type: str | None = None,
         additive: str = "",
+        culture_type: str = "",
     ) -> dict:
         payload = {
             "raw_counts": raw_counts,
             "target_volume_ml": target_volume_ml,
             "additive": additive,
+            "culture_type": culture_type,
         }
         if date:
             payload["date"] = date
@@ -112,6 +114,7 @@ class SplitMateApi:
         additive: str = "",
         force: bool = False,
         close_parent: bool = False,
+        culture_type: str = "",
     ) -> dict:
         payload = {
             "raw_counts": raw_counts,
@@ -124,6 +127,7 @@ class SplitMateApi:
             "additive": additive,
             "force": force,
             "close_parent": close_parent,
+            "culture_type": culture_type,
         }
         if date:
             payload["date"] = date
@@ -132,6 +136,28 @@ class SplitMateApi:
         if mix_type:
             payload["mix_type"] = mix_type
         return self._request("POST", "/api/passage", json=payload)
+
+    def preview_batch_id(
+        self,
+        *,
+        cell_line: str = "",
+        passage: int = 1,
+        culture_type: str = "",
+        operator: str = "",
+        template: str | None = None,
+        date: str | None = None,
+    ) -> dict:
+        payload = {
+            "cell_line": cell_line,
+            "passage": passage,
+            "culture_type": culture_type,
+            "operator": operator,
+        }
+        if template:
+            payload["template"] = template
+        if date:
+            payload["date"] = date
+        return self._request("POST", "/api/batch-id/preview", json=payload)
 
     # ---------- 资源地址 ----------
 

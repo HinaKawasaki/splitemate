@@ -320,6 +320,42 @@ def update_config():
     )
 
 
+@app.post("/api/batch-id/preview")
+@api_route
+def preview_batch_id():
+    """按模板预览下一个批次号（不写库），方便调模板时立刻看到效果。"""
+    payload = _payload()
+    database = get_db()
+    on_date = _parse_date(payload.get("date"))
+    operator = str(payload.get("operator") or "").strip()
+    template = str(payload.get("template") or "").strip() or database.get_batch_template(
+        operator, on_date
+    )
+    cell_line = str(payload.get("cell_line") or "CELL_LINE_X").strip()
+    try:
+        passage = int(payload.get("passage") or 1)
+    except (TypeError, ValueError):
+        raise ValueError("passage 必须是整数") from None
+
+    next_id = database.generate_batch_id(
+        cell_line,
+        passage,
+        on_date,
+        template=template,
+        culture_type=str(payload.get("culture_type") or "").strip(),
+        operator=operator,
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "template": template,
+            "fields": db_module.validate_batch_template(template),
+            "available_fields": list(db_module.BATCH_ID_FIELDS),
+            "next_id": next_id,
+        }
+    )
+
+
 # --------------------------------------------------------------------------
 # 批次
 # --------------------------------------------------------------------------
@@ -405,6 +441,7 @@ def create_passage():
     cell_line = str(payload.get("cell_line") or "").strip()
     if not cell_line:
         raise ValueError("缺少细胞系名称 cell_line")
+    culture_type = str(payload.get("culture_type") or "").strip()
     try:
         passage = int(payload.get("passage"))
     except (TypeError, ValueError):
@@ -455,7 +492,13 @@ def create_passage():
             raise ValueError(f"批次号已存在：{explicit_batch_id}")
         batch_id = explicit_batch_id
     else:
-        batch_id = database.generate_batch_id(cell_line, passage, on_date)
+        batch_id = database.generate_batch_id(
+            cell_line,
+            passage,
+            on_date,
+            culture_type=culture_type,
+            operator=operator,
+        )
 
     label_fields = {
         "cell_line": cell_line,
@@ -573,6 +616,7 @@ EDITABLE_CONFIG_KEYS = tuple(
         "qc.cv.normal",
         "qc.cv.warn",
         "batch.id_template",
+        "batch.default_type",
     ]
 )
 

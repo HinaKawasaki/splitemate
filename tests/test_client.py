@@ -76,6 +76,13 @@ def main() -> int:
     report.check("计算阶段不显示批次号", "批次号" not in body)
     report.check("计算阶段无标签", app.label_image.visible is False)
 
+    # 1.5 编号预览
+    app.culture_type_field.value = "SUSP"
+    app.preview_batch_id()
+    report.check(
+        "编号预览成功", "下一个编号" in app.status_text.value, app.status_text.value
+    )
+
     # 2. 正式记录
     app.cell_line_field.value = "CELL_LINE_Y"
     app.passage_field.value = "3"
@@ -181,7 +188,7 @@ def main() -> int:
     app.counts_field.value = "2.5 2.55"
     app.refresh_batches()
     keys = [option.key for option in app.parent_dd.options]
-    report.check("下拉含刚记录的批次", any(k.startswith("CELL_LINE_Y-P3") for k in keys), str(keys[:3]))
+    report.check("下拉含刚记录的批次", any("CELL_LINE_Y-P3" in k for k in keys), str(keys[:3]))
 
     return report.summary()
 
