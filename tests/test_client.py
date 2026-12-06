@@ -1,0 +1,171 @@
+"""客户端流程测试：MockPage + 真实 HTTP 服务，不需要图形界面。
+
+单独运行：
+    SPLITEMATE_TEST_API=http://127.0.0.1:8010 python3 tests/test_client.py
+"""
+from __future__ import annotations
+
+import sys
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from common import Reporter, api_base, bootstrap  # noqa: E402
+
+# 测试期间把客户端配置写到临时文件，避免污染用户家目录、也避免上次的地址串到本次
+import os  # noqa: E402
+import tempfile  # noqa: E402
+
+os.environ.setdefault(
+    "SPLITEMATE_CLIENT_CONFIG",
+    str(__import__("pathlib").Path(tempfile.mkdtemp(prefix="splitemate-client-")) / "client.json"),
+)
+
+bootstrap()
+
+from api_client import SplitMateApi  # noqa: E402
+import main as client_main  # noqa: E402
+
+
+class MockPage:
+    """只实现 SplitMateApp 用到的那几个方法。"""
+
+    def __init__(self) -> None:
+        self.controls: list = []
+        self.title = ""
+        self.padding = None
+        self.updates = 0
+        self.launched: list[str] = []
+
+    def add(self, *controls) -> None:
+        self.controls.extend(controls)
+
+    def update(self) -> None:
+        self.updates += 1
+
+    def launch_url(self, url: str) -> None:
+        self.launched.append(url)
+
+
+def texts(column) -> str:
+    return "\n".join(str(c.value) for c in column.controls if getattr(c, "value", None))
+
+
+def main() -> int:
+    report = Reporter("客户端流程")
+    page = MockPage()
+    app = client_main.SplitMateApp(page, SplitMateApi(api_base()))
+
+    report.check("界面已挂载", len(page.controls) >= 10, f"{len(page.controls)} 个控件")
+    report.check("启动即连上服务", "已连接" in app.status_text.value, app.status_text.value)
+    report.check("批次下拉已填充", len(app.parent_dd.options) >= 2, f"{len(app.parent_dd.options)} 项")
+
+    # 1. 只计算
+    app.counts_field.value = "2.50 2.60 2.45 2.55"
+    app.volume_field.value = "50"
+    app.date_field.value = "2026-12-05"
+    app.do_calc()
+    body = texts(app.result_column)
+    report.check("计算显示平均密度", "平均密度" in body, body.replace("\n", " | ")[:120])
+    report.check("校验横条已显示", app.verdict_banner.visible is True)
+    report.check(
+        "通过时为绿色横条", app.verdict_banner.bgcolor == "#E8F5E9", str(app.verdict_banner.bgcolor)
+    )
+    report.check("计算显示 V1 与培养基", "原液" in body and "补加培养基" in body)
+    report.check("计算阶段不显示批次号", "批次号" not in body)
+    report.check("计算阶段无标签", app.label_image.visible is False)
+
+    # 2. 正式记录
+    app.cell_line_field.value = "CELL_LINE_Y"
+    app.passage_field.value = "3"
+    app.operator_field.value = "tester"
+    app.do_record()
+    body = texts(app.result_column)
+    report.check("记录后显示批次号", "批次号" in body, body.replace("\n", " | ")[:160])
+    report.check("记录后有标签文件名", bool(app.state["filename"]), str(app.state["filename"]))
+    report.check("标签预览已显示", app.label_image.visible is True)
+    report.check("预览走 PNG 接口", "/api/preview/" in app.label_image.src, app.label_image.src)
+    report.check("标签地址可复制", "download=1" in app.label_url_field.value, app.label_url_field.value)
+    report.check("状态栏提示已记录", "已记录" in app.status_text.value, app.status_text.value)
+
+    # 3. 下载按钮
+    app.download_label()
+    report.check("下载触发打开链接", any("download=1" in url for url in page.launched), str(page.launched[-1:]))
+
+    # 4. 不可靠数据 → 出现强制按钮
+    app.counts_field.value = "2.0 3.0 1.5 3.5"
+    app.do_record()
+    report.check("不可靠数据被拦下", app.force_button.visible is True)
+    report.check("状态栏提示未写入", "未写入" in app.status_text.value, app.status_text.value)
+
+    # 5. 强制记录
+    app.do_record(force=True)
+    report.check(
+        "强制后记录成功",
+        app.force_button.visible is False and "已记录" in app.status_text.value,
+        app.status_text.value,
+    )
+
+    # 6. 输入校验
+    app.counts_field.value = "abc"
+    app.do_record()
+    report.check("非法计数给出提示", "输入有误" in app.status_text.value, app.status_text.value)
+
+    app.counts_field.value = "2.5"
+    app.cell_line_field.value = ""
+    app.do_record()
+    report.check("缺细胞系给出提示", "请填写细胞系" in app.status_text.value, app.status_text.value)
+
+    # 6.5 父批次联动
+    candidates = [option.key for option in app.parent_dd.options if option.key]
+    report.check("下拉里有可选批次", bool(candidates), str(candidates[:3]))
+    if candidates:
+        app.parent_dd.value = candidates[0]
+        app.on_parent_change()
+        parent = app.batches_by_id[candidates[0]]
+        report.check(
+            "选父批次自动带出细胞系",
+            app.cell_line_field.value == str(parent.get("cell_line")),
+            f'{app.cell_line_field.value} vs {parent.get("cell_line")}',
+        )
+        report.check(
+            "代次自动 +1",
+            app.passage_field.value == str(int(parent["passage"]) + 1),
+            f'{app.passage_field.value} vs {int(parent["passage"]) + 1}',
+        )
+        report.check(
+            "细胞系与代次被锁定",
+            app.cell_line_field.read_only and app.passage_field.read_only,
+            f'cell_line.read_only={app.cell_line_field.read_only}',
+        )
+        app.parent_dd.value = ""
+        app.on_parent_change()
+        report.check(
+            "清空父批次后解锁",
+            not app.cell_line_field.read_only and not app.passage_field.read_only,
+        )
+
+    # 6.6 未通过时横条变红
+    app.counts_field.value = "2.0 3.0 1.5 3.5"
+    app.do_calc()
+    report.check(
+        "未通过时红色横条", app.verdict_banner.bgcolor == "#FFEBEE", str(app.verdict_banner.bgcolor)
+    )
+
+    # 7. 父批次下拉刷新
+    app.cell_line_field.value = "CELL_LINE_Y"
+    app.counts_field.value = "2.5 2.55"
+    app.refresh_batches()
+    keys = [option.key for option in app.parent_dd.options]
+    report.check("下拉含刚记录的批次", any(k.startswith("CELL_LINE_Y-P3") for k in keys), str(keys[:3]))
+
+    return report.summary()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Exception:
+        traceback.print_exc()
+        sys.exit(2)

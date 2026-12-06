@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv
+.env
+
+# 本地数据：可能包含真实细胞系 / 批次 / 工艺信息，禁止入库
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.bmp
+
+# 运行时输出（标签图片）
+output/
+/tmp/
+*.log
+
+# Flet 桌面运行时（大文件，不入库）
+vendor/

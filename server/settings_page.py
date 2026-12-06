@@ -1,0 +1,163 @@
+"""工艺设置页的 HTML 渲染。
+
+刻意做成不依赖前端框架的单页表单：实验员在培养间用手机打开就能改，
+不需要装客户端，也不需要开发者到场。
+"""
+from __future__ import annotations
+
+from html import escape
+from string import Template
+
+WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+TEMPLATE = Template(
+    """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SplitMate 工艺设置</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+         max-width: 640px; margin: 0 auto; padding: 16px; line-height: 1.5; }
+  h1 { font-size: 1.4rem; margin: 0 0 4px; }
+  h2 { font-size: 1.1rem; margin: 28px 0 8px; }
+  .hint { color: #666; font-size: .85rem; margin: 4px 0 12px; }
+  fieldset { border: 1px solid #ccc; border-radius: 8px; margin: 0 0 16px; padding: 12px; }
+  legend { padding: 0 6px; font-weight: 600; font-size: .95rem; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+  label { display: flex; flex-direction: column; font-size: .85rem; gap: 4px; }
+  input { padding: 8px; font-size: 1rem; border: 1px solid #bbb; border-radius: 6px; width: 100%;
+          box-sizing: border-box; }
+  button { padding: 12px 20px; font-size: 1rem; border: 0; border-radius: 8px;
+           background: #1a73e8; color: #fff; width: 100%; }
+  button:active { opacity: .8; }
+  .banner { padding: 10px 12px; border-radius: 8px; margin: 12px 0; font-size: .9rem; }
+  .ok { background: #e6f4ea; color: #137333; }
+  .err { background: #fce8e6; color: #a50e0e; }
+  table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid #e0e0e0; }
+  code { font-size: .8rem; }
+  a { color: #1a73e8; }
+</style>
+</head>
+<body>
+<h1>工艺设置</h1>
+<p class="hint">
+  这里改的是<b>工艺参数</b>，会影响之后的传代配方计算。
+  打印机 DPI、标签尺寸、字体属于设备参数，需改服务器上的 <code>config.toml</code>。
+</p>
+$banner
+
+<form method="post" action="/settings">
+  <fieldset>
+    <legend>接种密度 C2（×10⁶ cells/mL）</legend>
+    <p class="hint">留空表示该天沿用「默认」值。周末通常留空。</p>
+    <div class="grid">
+$weekday_fields
+      <label>默认<input name="seeding.c2.default" inputmode="decimal" value="$c2_default"></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>QC 阈值（相对偏差 RD / 变异系数 CV）</legend>
+    <div class="grid">
+      <label>RD 正常上限<input name="qc.rd.normal" inputmode="decimal" value="$rd_normal"></label>
+      <label>RD 警告上限<input name="qc.rd.warn" inputmode="decimal" value="$rd_warn"></label>
+      <label>CV 正常上限<input name="qc.cv.normal" inputmode="decimal" value="$cv_normal"></label>
+      <label>CV 警告上限<input name="qc.cv.warn" inputmode="decimal" value="$cv_warn"></label>
+    </div>
+  </fieldset>
+
+  <fieldset>
+    <legend>批次编号</legend>
+    <label>模板
+      <input name="batch.id_template" value="$batch_template">
+    </label>
+    <p class="hint">
+      可用占位符：<code>{cell_line}</code> <code>{passage}</code>
+      <code>{date}</code> <code>{seq:02d}</code>
+    </p>
+  </fieldset>
+
+  <fieldset>
+    <legend>生效信息</legend>
+    <div class="grid">
+      <label>生效日期<input type="date" name="effective_from" value="$on_date"></label>
+      <label>操作人<input name="updated_by" value="$operator" placeholder="改的人留个名字"></label>
+    </div>
+    <p class="hint">从该日期起生效；更早日期的记录仍按当时的配置计算。</p>
+  </fieldset>
+
+  <button type="submit">保存</button>
+</form>
+
+<h2>最近变更</h2>
+$recent_table
+
+<p class="hint"><a href="/">返回首页</a> · <a href="/api/health">健康检查</a></p>
+</body>
+</html>
+"""
+)
+
+
+def _input(name: str, value: str) -> str:
+    return (
+        f'<input name="{escape(name)}" inputmode="decimal" '
+        f'value="{escape(str(value or ""))}">'
+    )
+
+
+def render(
+    *,
+    config: dict,
+    recent: list[dict],
+    on_date: str,
+    operator: str = "",
+    message: str | None = None,
+    error: str | None = None,
+) -> str:
+    weekday_fields = "\n".join(
+        f'      <label>{WEEKDAYS[index - 1]}'
+        f"{_input(f'seeding.c2.{index}', config.get(f'seeding.c2.{index}', ''))}</label>"
+        for index in range(1, 8)
+    )
+
+    if recent:
+        rows = "\n".join(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                escape(str(item.get("key", ""))),
+                escape(str(item.get("value", ""))),
+                escape(str(item.get("effective_from", ""))),
+                escape(str(item.get("updated_by", ""))),
+            )
+            for item in recent
+        )
+        recent_table = (
+            "<table><tr><th>键</th><th>值</th><th>生效日期</th><th>操作人</th></tr>"
+            f"{rows}</table>"
+        )
+    else:
+        recent_table = '<p class="hint">还没有人工修改记录。</p>'
+
+    banner = ""
+    if message:
+        banner = f'<div class="banner ok">{escape(message)}</div>'
+    elif error:
+        banner = f'<div class="banner err">{escape(error)}</div>'
+
+    return TEMPLATE.safe_substitute(
+        banner=banner,
+        weekday_fields=weekday_fields,
+        c2_default=escape(str(config.get("seeding.c2.default", ""))),
+        rd_normal=escape(str(config.get("qc.rd.normal", ""))),
+        rd_warn=escape(str(config.get("qc.rd.warn", ""))),
+        cv_normal=escape(str(config.get("qc.cv.normal", ""))),
+        cv_warn=escape(str(config.get("qc.cv.warn", ""))),
+        batch_template=escape(str(config.get("batch.id_template", ""))),
+        on_date=escape(on_date),
+        operator=escape(operator),
+        recent_table=recent_table,
+    )

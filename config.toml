@@ -1,0 +1,28 @@
+# SplitMate 设备层配置
+# 工艺参数（接种密度、QC 阈值、批次编号模板）不在本文件里，
+# 而是存放在数据库 process_config 表，可通过 /api/config 修改。
+# 本文件修改后无需重启服务（按 mtime 自动重载）。
+
+[server]
+host = "127.0.0.1"
+port = 8010
+debug = false
+
+[db]
+# 相对路径以项目根目录（server/ 的上一级）为基准
+path = "splitemate.db"
+
+[label]
+dpi = 300              # 203 / 300 / 600
+width_mm = 20.0        # 标签物理宽度（mm）
+height_mm = 10.0       # 标签物理高度（mm）
+margin_x = 10          # 左上角内边距（px）
+margin_y = 10
+line_height = 30       # 行距（px）
+font_path = "/usr/share/fonts/truetype/ubuntu/UbuntuMono-BI.ttf"
+font_size = 28
+out_dir = "output/labels"   # 相对路径以项目根目录为基准
+
+[client]
+base_url = "http://127.0.0.1:8010"
+timeout_s = 10

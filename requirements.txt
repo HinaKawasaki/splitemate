@@ -1,0 +1,8 @@
+# flet 三个包版本必须一致，否则运行时会报 version mismatch
+flet==1.1.4
+flet-desktop==1.1.4
+flet-web==1.1.4
+
+flask>=3.0
+requests>=2.31
+pillow>=10.0

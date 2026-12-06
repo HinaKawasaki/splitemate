@@ -1,0 +1,484 @@
+"""SplitMate Flet 客户端（demo）。
+
+使用前先启动服务端：
+    cd server && python3 app.py
+
+再启动客户端：
+    python3 client/main.py
+
+兼容性说明：
+    flet 1.x 移除了 ElevatedButton / ft.colors / ft.app / page.launch_url，
+    这里用几个小垫片同时兼容 0.2x 与 1.x，避免换版本就跑不起来。
+
+结构说明：
+    界面逻辑集中在 SplitMateApp 里，不依赖真实窗口，便于脱离界面做流程测试；
+    后续加"批次谱系""工艺设置"只需新增一个 builder，不必改现有逻辑。
+"""
+from __future__ import annotations
+
+import datetime
+import os
+import sys
+import time
+import webbrowser
+
+import flet as ft
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import client_settings  # noqa: E402
+from api_client import ApiError, SplitMateApi  # noqa: E402
+
+DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
+
+# flet 0.2x: ft.colors / 1.x: ft.Colors
+COLORS = getattr(ft, "Colors", None) or getattr(ft, "colors", None)
+
+
+def make_button(label: str, on_click=None, visible: bool = True):
+    """flet 0.2x 用 ElevatedButton(text=)，1.x 用 Button(content=)。"""
+    if hasattr(ft, "ElevatedButton"):
+        return ft.ElevatedButton(text=label, on_click=on_click, visible=visible)
+    return ft.Button(content=label, on_click=on_click, visible=visible)
+
+
+def bind_change(control, handler) -> None:
+    """下拉框的选中事件在不同版本里叫法不同：1.x 是 on_select，0.2x 是 on_change。"""
+    for name in ("on_select", "on_change"):
+        if hasattr(control, name):
+            try:
+                setattr(control, name, handler)
+                return
+            except Exception:  # noqa: BLE001 - 该版本不支持这个属性名
+                continue
+
+
+def safe_set(obj, name: str, value) -> None:
+    """窗口尺寸、padding 这类外观属性在不同版本里可能不存在，失败就跳过。"""
+    try:
+        setattr(obj, name, value)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def has_display() -> bool:
+    """Windows / macOS 视为有桌面；Linux 看 DISPLAY 或 WAYLAND_DISPLAY。"""
+    if sys.platform.startswith("win") or sys.platform == "darwin":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def run_app(target) -> None:
+    """flet 1.x 用 ft.run，0.2x 用 ft.app。
+
+    两个坑：
+      * 没有图形界面时 flet 会自动切到 web 模式，并且把端口硬编码成 8000；
+        这台机器的 8000 被 Zotero WebDAV 占着，所以这里显式指定端口。
+      * SPLITEMATE_WEB=1 可强制浏览器模式（手机也能访问）。
+    """
+    want_web = bool(os.environ.get("SPLITEMATE_WEB")) or not has_display()
+    if want_web:
+        port = int(os.environ.get("SPLITEMATE_WEB_PORT", "8550"))
+        host = os.environ.get("SPLITEMATE_WEB_HOST", "127.0.0.1")
+        print(f"浏览器模式：http://{host}:{port}")
+        if hasattr(ft, "run"):
+            ft.run(target, view=ft.AppView.WEB_BROWSER, host=host, port=port)
+        else:
+            ft.app(target=target, view=ft.AppView.WEB_BROWSER, host=host, port=port)
+        return
+    if hasattr(ft, "run"):
+        ft.run(target)
+    else:
+        ft.app(target=target)
+
+
+class SplitMateApp:
+    def __init__(self, page, api: SplitMateApi | None = None) -> None:
+        self.page = page
+        self.local = client_settings.load()
+        remembered = str(self.local.get("base_url") or "").strip()
+        self.api = api or SplitMateApi(remembered or DEFAULT_BASE_URL)
+        self.state: dict = {"filename": None, "last_batch": None}
+        self.batches_by_id: dict = {}
+        self._build_controls()
+        self._build_layout()
+        self.test_connection()
+
+    # ---------------- 控件 ----------------
+
+    def _build_controls(self) -> None:
+        self.base_url_field = ft.TextField(
+            label="服务端地址", value=self.api.base_url, width=300, text_size=13
+        )
+        self.status_text = ft.Text(value="就绪", size=12)
+
+        self.cell_line_field = ft.TextField(
+            label="细胞系", value="", width=180, hint_text="如 CELL_LINE_X"
+        )
+        self.passage_field = ft.TextField(label="传代代次", value="1", width=110)
+        self.date_field = ft.TextField(
+            label="操作日期", value=datetime.date.today().isoformat(), width=150, hint_text="YYYY-MM-DD"
+        )
+        self.volume_field = ft.TextField(label="目标体积 V2 (mL)", value="50", width=170)
+        self.counts_field = ft.TextField(
+            label="计数结果（空格或逗号分隔，单位 10⁶ cells/mL）",
+            value="",
+            multiline=True,
+            min_lines=1,
+            max_lines=3,
+            width=520,
+            hint_text="如 2.50 2.60 2.45",
+        )
+        self.density_field = ft.TextField(
+            label="目标密度 C2（留空则用工艺表）", value="", width=260, hint_text="留空=按工艺表"
+        )
+        self.operator_field = ft.TextField(label="操作人", value="", width=150)
+        self.note_field = ft.TextField(label="备注", value="", width=250)
+        self.mix_field = ft.TextField(
+            label="配比文本（留空自动生成）", value="", width=260, hint_text="如 30.4+19.6"
+        )
+        self.additive_field = ft.TextField(label="添加物", value="", width=180)
+        self.parent_dd = ft.Dropdown(
+            label="父批次（先选这个，会自动带出细胞系与代次）",
+            width=360,
+            options=[ft.dropdown.Option(key="", text="（无 / 首次传代）")],
+            value="",
+        )
+        bind_change(self.parent_dd, self.on_parent_change)
+
+        # 校验结果横条：通过=绿，有警告=橙，未通过=红
+        self.verdict_banner = ft.Container(
+            content=ft.Text("", size=12),
+            padding=10,
+            border_radius=8,
+            visible=False,
+        )
+        self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
+        self.label_image = ft.Image(src="", width=340, visible=False)
+        self.label_url_field = ft.TextField(
+            label="标签地址（可复制到浏览器打印）", value="", read_only=True, width=360, text_size=11
+        )
+        self.force_button = make_button(
+            "仍要记录（强制）", on_click=lambda e: self.do_record(force=True), visible=False
+        )
+
+    def _build_layout(self) -> None:
+        safe_set(self.page, "title", "SplitMate")
+        safe_set(self.page, "padding", 16)
+        safe_set(self.page, "scroll", ft.ScrollMode.AUTO)
+
+        self.page.add(
+            ft.Row(
+                [
+                    ft.Text("SplitMate", size=22, weight="bold"),
+                    ft.Container(expand=True),
+                    self.status_text,
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            ft.Row(
+                [
+                    self.base_url_field,
+                    make_button("测试连接", on_click=self.test_connection),
+                    make_button("应用地址", on_click=self.apply_base_url),
+                ]
+            ),
+            ft.Divider(),
+            ft.Text("传代输入", size=14, weight="bold"),
+            ft.Row([self.parent_dd], wrap=True),
+            ft.Row(
+                [self.cell_line_field, self.passage_field, self.date_field, self.volume_field],
+                wrap=True,
+            ),
+            self.counts_field,
+            ft.Row([self.density_field, self.mix_field, self.additive_field], wrap=True),
+            ft.Row([self.operator_field, self.note_field], wrap=True),
+            ft.Row(
+                [
+                    make_button("计算配方", on_click=self.do_calc),
+                    make_button("生成标签并记录", on_click=lambda e: self.do_record()),
+                    self.force_button,
+                ]
+            ),
+            ft.Divider(),
+            self.verdict_banner,
+            ft.Row(
+                [
+                    ft.Column(
+                        [
+                            ft.Text("结果", size=14, weight="bold"),
+                            self.result_column,
+                        ],
+                        width=600,
+                    ),
+                    ft.Column(
+                        [
+                            ft.Text("标签预览", size=14, weight="bold"),
+                            self.label_image,
+                            make_button("下载 / 打印标签", on_click=self.download_label),
+                            self.label_url_field,
+                        ],
+                        width=380,
+                    ),
+                ],
+                vertical_alignment=ft.CrossAxisAlignment.START,
+            ),
+        )
+
+    # ---------------- 工具 ----------------
+
+    def set_status(self, message: str, error: bool = False) -> None:
+        self.status_text.value = message
+        self.status_text.color = COLORS.RED if error else COLORS.GREEN
+        self.page.update()
+
+    def apply_base_url(self, _event=None) -> None:
+        url = self.base_url_field.value.strip() or DEFAULT_BASE_URL
+        self.api = SplitMateApi(url)
+        self._remember_base_url(url)
+        self.refresh_batches()
+
+    def _remember_base_url(self, url: str) -> None:
+        """把服务器地址存起来，下次启动不用重填（APK 场景尤其需要）。"""
+        self.local["base_url"] = url
+        if not client_settings.save(self.local):
+            # 写不进去不影响使用，只是下次要重填
+            pass
+
+    def _open_url(self, url: str) -> None:
+        launcher = getattr(self.page, "launch_url", None)
+        if callable(launcher):
+            launcher(url)
+            return
+        # flet 1.x 没有 page.launch_url，退回到本机浏览器（桌面模式下正好是用户那台机器）
+        try:
+            webbrowser.open(url)
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"无法打开浏览器，请手动复制标签地址：{exc}", error=True)
+
+    # ---------------- 渲染 ----------------
+
+    def render(self, data: dict) -> None:
+        self.result_column.controls.clear()
+
+        reliability = data.get("reliability") or {}
+        metrics = reliability.get("metrics") or {}
+        recipe = data.get("recipe") or {}
+
+        self._update_verdict_banner(reliability, metrics)
+        self.result_column.controls.append(
+            ft.Text(
+                f'平均密度 {metrics.get("avg")} ×10⁶ cells/mL'
+                f'（n={metrics.get("n")}，RD={metrics.get("rd")}，CV={metrics.get("cv")}）'
+            )
+        )
+        self.result_column.controls.append(
+            ft.Text(
+                f'目标密度 C2={recipe.get("c2")} ×10⁶ cells/mL　目标体积 V2={recipe.get("v2")} mL'
+            )
+        )
+        self.result_column.controls.append(
+            ft.Text(
+                f'原液 V1={recipe.get("v1")} mL　补加培养基={recipe.get("medium")} mL',
+                weight="bold",
+            )
+        )
+        self.result_column.controls.append(
+            ft.Text(f'配比 {recipe.get("mix_type")}={recipe.get("v2")}')
+        )
+
+        for warning in data.get("warnings") or []:
+            self.result_column.controls.append(ft.Text(f"⚠ {warning}", color=COLORS.ORANGE))
+
+        if data.get("batch_id"):
+            self.result_column.controls.append(
+                ft.Text(f'批次号 {data["batch_id"]}（动作 #{data.get("action_id")}）', weight="bold")
+            )
+        if data.get("hint"):
+            self.result_column.controls.append(ft.Text(data["hint"], italic=True, size=12))
+
+        label = data.get("label")
+        if label:
+            self.state["filename"] = label["filename"]
+            url = self.api.label_preview_url(label["filename"])
+            self.label_url_field.value = self.api.label_url(label["filename"], download=True)
+            # 加时间戳绕过图片缓存
+            self.label_image.src = f"{url}?t={int(time.time())}"
+            self.label_image.visible = True
+        else:
+            self.label_image.visible = False
+        self.page.update()
+
+    def _update_verdict_banner(self, reliability: dict, metrics: dict) -> None:
+        """把可靠度判定放大成一条醒目的横条，避免结果里的一行字被忽略。"""
+        ok = bool(reliability.get("ok"))
+        message = str(reliability.get("message") or "")
+        warningish = message.strip().lower().startswith("warning")
+
+        if not ok:
+            bg, fg, head = "#FFEBEE", "#B71C1C", "可靠度校验未通过 · 请先复核计数"
+        elif warningish:
+            bg, fg, head = "#FFF3E0", "#E65100", "可靠度校验通过（有警告）"
+        else:
+            bg, fg, head = "#E8F5E9", "#1B5E20", "可靠度校验通过"
+
+        thresholds = reliability.get("thresholds") or {}
+        detail = (
+            f'{message}　|　RD={metrics.get("rd")}（阈值 ≤{thresholds.get("qc.rd.normal")}）'
+            f'　|　CV={metrics.get("cv")}（≤{thresholds.get("qc.cv.normal")}）'
+            f'　|　n={metrics.get("n")}'
+        )
+        self.verdict_banner.bgcolor = bg
+        self.verdict_banner.content = ft.Column(
+            [
+                ft.Text(head, color=fg, weight="bold"),
+                ft.Text(detail, color=fg, size=12),
+            ],
+            spacing=2,
+        )
+        self.verdict_banner.visible = True
+
+    def on_parent_change(self, _event=None) -> None:
+        """选中父批次后锁定细胞系与代次；清空则解锁。"""
+        batch_id = (self.parent_dd.value or "").strip()
+        if not batch_id:
+            self.cell_line_field.read_only = False
+            self.passage_field.read_only = False
+            self.page.update()
+            return
+
+        batch = self.batches_by_id.get(batch_id)
+        if not batch:
+            return
+        self.cell_line_field.value = batch.get("cell_line") or ""
+        passage = batch.get("passage")
+        if passage is not None:
+            self.passage_field.value = str(int(passage) + 1)
+        self.cell_line_field.read_only = True
+        self.passage_field.read_only = True
+        self.page.update()
+
+    # ---------------- 动作 ----------------
+
+    def collect(self, require_meta: bool) -> dict:
+        try:
+            counts = SplitMateApi.parse_counts(self.counts_field.value)
+            volume = float(self.volume_field.value)
+        except ValueError as exc:
+            raise ValueError(f"输入有误：{exc}") from exc
+
+        payload: dict = {
+            "raw_counts": counts,
+            "target_volume_ml": volume,
+            "date": self.date_field.value.strip() or None,
+            "additive": self.additive_field.value.strip(),
+        }
+        if self.density_field.value.strip():
+            payload["target_density"] = float(self.density_field.value)
+        if self.mix_field.value.strip():
+            payload["mix_type"] = self.mix_field.value.strip()
+        if require_meta:
+            cell_line = self.cell_line_field.value.strip()
+            if not cell_line:
+                raise ValueError("请填写细胞系")
+            try:
+                passage = int(self.passage_field.value)
+            except (TypeError, ValueError):
+                raise ValueError("传代代次必须是整数") from None
+            payload.update(
+                {
+                    "cell_line": cell_line,
+                    "passage": passage,
+                    "parent_batch_id": self.parent_dd.value or None,
+                    "operator": self.operator_field.value.strip(),
+                    "note": self.note_field.value.strip(),
+                }
+            )
+        return payload
+
+    def do_calc(self, _event=None) -> None:
+        try:
+            payload = self.collect(require_meta=False)
+        except ValueError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        try:
+            data = self.api.passage_calc(**payload)
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        self.force_button.visible = False
+        self.render(data)
+        self.set_status("已计算，尚未写入记录")
+
+    def do_record(self, force: bool = False) -> None:
+        try:
+            payload = self.collect(require_meta=True)
+        except ValueError as exc:
+            self.set_status(str(exc), error=True)
+            return
+        try:
+            data = self.api.create_passage(**payload, force=force)
+        except ApiError as exc:
+            self.set_status(str(exc), error=True)
+            return
+
+        self.render(data)
+        if data.get("recorded"):
+            self.force_button.visible = False
+            self.state["last_batch"] = data.get("batch_id")
+            self.set_status(f'已记录，批次 {data.get("batch_id")}')
+            self.refresh_batches()
+        else:
+            self.force_button.visible = True
+            self.page.update()
+            self.set_status("未写入记录，可修正数据或强制记录", error=True)
+
+    def download_label(self, _event=None) -> None:
+        if not self.state["filename"]:
+            self.set_status("还没有生成标签", error=True)
+            return
+        self._open_url(self.api.label_url(self.state["filename"], download=True))
+        self.set_status("已打开标签下载")
+
+    def test_connection(self, _event=None) -> None:
+        try:
+            info = self.api.health()
+        except ApiError as exc:
+            self.set_status(f"连接失败：{exc}", error=True)
+            return
+        self._remember_base_url(self.api.base_url)
+        self.set_status(
+            f'已连接 v{info.get("version")} · 批次 {info.get("db_batches")} 条'
+            f' · 标签 {info.get("label", {}).get("size_mm")} mm'
+        )
+        self.refresh_batches()
+
+    def refresh_batches(self) -> None:
+        try:
+            batches = self.api.list_batches(limit=200)
+        except ApiError:
+            return
+        options = [ft.dropdown.Option(key="", text="（无 / 首次传代）")]
+        for batch in batches:
+            options.append(
+                ft.dropdown.Option(
+                    key=batch["batch_id"],
+                    text=f'{batch["batch_id"]} · P{batch.get("passage")}',
+                )
+            )
+        current = self.parent_dd.value
+        self.batches_by_id = {batch["batch_id"]: batch for batch in batches}
+        self.parent_dd.options = options
+        if current not in [option.key for option in options]:
+            self.parent_dd.value = ""
+        self.page.update()
+        if self.parent_dd.value:
+            self.on_parent_change()
+
+
+def main(page) -> None:
+    SplitMateApp(page)
+
+
+if __name__ == "__main__":
+    run_app(main)

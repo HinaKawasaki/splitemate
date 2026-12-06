@@ -1,0 +1,572 @@
+"""SQLite 访问层。
+
+数据模型见 docs/plan.md 第 2 节：
+    batch / action / action_batch / count_record
+工艺配置见第 3 节：
+    process_config（按 effective_from 取值，可追溯）
+
+与旧版本的关系：
+    * 旧的三张表 cells_details / match_details / experiments_details / cell_status
+      已被上面的模型取代。它们若存在且为**空表**会在初始化时自动清理；
+      若非空则直接报错，绝不静默丢数据。
+    * 旧的 insert_data / select_parent_details / prepare_cell_data / get_source_data
+      都是有 bug 的半成品（拼 SQL 拼错、占位符没换、查错表），已整体移除，
+      对应能力由下面 Batch / Action 相关方法提供。
+"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+
+import settings as _settings
+
+log = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 1
+
+DDL = """
+CREATE TABLE IF NOT EXISTS batch(
+    batch_id   TEXT PRIMARY KEY,
+    cell_line  TEXT NOT NULL,
+    passage    INTEGER,
+    status     TEXT NOT NULL DEFAULT 'ACTIVE',
+    note       TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS action(
+    action_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    type        TEXT NOT NULL,
+    action_date TEXT NOT NULL,
+    operator    TEXT DEFAULT '',
+    note        TEXT DEFAULT '',
+    params_json TEXT DEFAULT '{}',
+    created_at  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS action_batch(
+    action_id INTEGER NOT NULL,
+    batch_id  TEXT NOT NULL,
+    role      TEXT NOT NULL CHECK(role IN ('INPUT','OUTPUT')),
+    PRIMARY KEY(action_id, batch_id, role)
+);
+
+CREATE TABLE IF NOT EXISTS count_record(
+    count_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id         INTEGER NOT NULL,
+    batch_id          TEXT,
+    raw_counts_json   TEXT NOT NULL,
+    avg_density       REAL NOT NULL,
+    rd                REAL,
+    cv                REAL,
+    range_value       REAL,
+    verdict           TEXT NOT NULL,
+    check_details     TEXT DEFAULT '',
+    c2                REAL,
+    v2                REAL,
+    v1                REAL,
+    medium_volume     REAL,
+    label_path        TEXT,
+    label_fields_json TEXT DEFAULT '{}',
+    created_at        TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS process_config(
+    key            TEXT NOT NULL,
+    value          TEXT NOT NULL,
+    effective_from TEXT NOT NULL,
+    updated_by     TEXT DEFAULT '',
+    updated_at     TEXT,
+    PRIMARY KEY(key, effective_from)
+);
+
+CREATE INDEX IF NOT EXISTS idx_action_date ON action(action_date);
+CREATE INDEX IF NOT EXISTS idx_action_batch_batch ON action_batch(batch_id);
+CREATE INDEX IF NOT EXISTS idx_count_batch ON count_record(batch_id);
+"""
+
+LEGACY_TABLES = ("cells_details", "match_details", "experiments_details", "cell_status")
+
+# 初始工艺配置。这些是**示例值**，用来让程序第一次能跑起来，
+# 必须由实验室按自己的工艺在 /settings 页面改写。
+DEFAULT_PROCESS_CONFIG = {
+    "seeding.c2.default": "1.0",
+    "qc.rd.normal": "0.15",
+    "qc.rd.warn": "0.25",
+    "qc.cv.normal": "0.15",
+    "qc.cv.warn": "0.25",
+    "batch.id_template": "{cell_line}-P{passage}-{date}-{seq:02d}",
+}
+
+ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "COUNT", "MEDIA_CHANGE", "QC")
+
+
+def _now() -> str:
+    return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _to_date(value) -> dt.date:
+    if value is None:
+        return dt.date.today()
+    if isinstance(value, dt.datetime):
+        return value.date()
+    if isinstance(value, dt.date):
+        return value
+    return dt.date.fromisoformat(str(value))
+
+
+def _row_to_dict(row: sqlite3.Row | None) -> dict | None:
+    return dict(row) if row is not None else None
+
+
+class Database:
+    """一个 sqlite 文件的访问封装。每次操作独立连接，写操作加进程内锁。"""
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path else _settings.get_settings().db_path
+        self._lock = threading.RLock()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.init_schema()
+            self._cleanup_legacy()
+            self.seed_defaults()
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "readonly" in message or "read-only" in message:
+                raise RuntimeError(
+                    f"数据库不可写：{self.path}。\n"
+                    "请检查该文件的权限 / ACL；如果刚升级到新表结构，"
+                    "需要由拥有该文件的账户先启动一次服务，完成建表与旧表清理。"
+                ) from exc
+            raise
+
+    # ---------- 连接 ----------
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.path), timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        return conn
+
+    @contextmanager
+    def tx(self):
+        """写事务：正常提交，异常回滚，退出关闭。"""
+        with self._lock:
+            conn = self.connect()
+            try:
+                yield conn
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+    @contextmanager
+    def read(self):
+        conn = self.connect()
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    # ---------- 初始化 ----------
+
+    def init_schema(self) -> None:
+        with self.tx() as conn:
+            conn.executescript(DDL)
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"数据库版本 {version} 高于本程序支持的 {SCHEMA_VERSION}，请升级程序"
+                )
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _cleanup_legacy(self) -> None:
+        """旧表为空则删除，非空则拒绝继续，避免误删真实数据。"""
+        with self.tx() as conn:
+            for table in LEGACY_TABLES:
+                row = conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,)
+                ).fetchone()
+                if row is None:
+                    continue
+                count = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                if count:
+                    raise RuntimeError(
+                        f"检测到旧表 {table} 中有 {count} 行数据，已停止自动迁移，"
+                        "请先备份并手动迁移到 batch / action 模型"
+                    )
+                conn.execute(f'DROP TABLE "{table}"')
+                log.info("已清理空的旧表：%s", table)
+
+    def seed_defaults(self) -> None:
+        """只在某个配置键完全不存在时写入初始值，不覆盖用户已改过的值。"""
+        with self.tx() as conn:
+            for key, value in DEFAULT_PROCESS_CONFIG.items():
+                exists = conn.execute(
+                    "SELECT 1 FROM process_config WHERE key = ? LIMIT 1", (key,)
+                ).fetchone()
+                if exists is None:
+                    conn.execute(
+                        "INSERT INTO process_config(key, value, effective_from, updated_by, updated_at) "
+                        "VALUES (?, ?, '1970-01-01', 'system', ?)",
+                        (key, value, _now()),
+                    )
+
+    # ---------- 工艺配置 ----------
+
+    def get_process_config(self, key: str, on_date=None) -> str | None:
+        day = _to_date(on_date).isoformat()
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT value FROM process_config "
+                "WHERE key = ? AND effective_from <= ? "
+                "ORDER BY effective_from DESC LIMIT 1",
+                (key, day),
+            ).fetchone()
+        return row["value"] if row else None
+
+    def get_process_configs(self, prefix: str | None = None, on_date=None) -> dict[str, str]:
+        """取某一天生效的全部配置（每个 key 取 effective_from 最新的一条）。"""
+        day = _to_date(on_date).isoformat()
+        sql = (
+            "SELECT pc.key, pc.value FROM process_config pc "
+            "WHERE pc.effective_from <= ? "
+            "  AND pc.effective_from = ("
+            "      SELECT MAX(p2.effective_from) FROM process_config p2 "
+            "      WHERE p2.key = pc.key AND p2.effective_from <= ?)"
+        )
+        params: list = [day, day]
+        if prefix:
+            sql += " AND pc.key LIKE ?"
+            params.append(f"{prefix}%")
+        with self.read() as conn:
+            rows = conn.execute(sql + " ORDER BY pc.key", params).fetchall()
+        return {row["key"]: row["value"] for row in rows}
+
+    def get_process_config_history(self, key: str, limit: int = 20) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT key, value, effective_from, updated_by, updated_at "
+                "FROM process_config WHERE key = ? "
+                "ORDER BY effective_from DESC LIMIT ?",
+                (key, limit),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_recent_config_changes(self, limit: int = 20) -> list[dict]:
+        """最近的人工变更（排除初始化写入的 system 记录）。"""
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT key, value, effective_from, updated_by, updated_at "
+                "FROM process_config WHERE updated_by != 'system' "
+                "ORDER BY updated_at DESC, value DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_process_config(
+        self, key: str, value, effective_from=None, updated_by: str = ""
+    ) -> None:
+        day = _to_date(effective_from).isoformat()
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO process_config(key, value, effective_from, updated_by, updated_at) "
+                "VALUES (?, ?, ?, ?, ?) "
+                "ON CONFLICT(key, effective_from) DO UPDATE SET "
+                "  value = excluded.value, "
+                "  updated_by = excluded.updated_by, "
+                "  updated_at = excluded.updated_at",
+                (key, str(value), day, updated_by, _now()),
+            )
+
+    def set_process_configs(self, items: dict, effective_from=None, updated_by: str = "") -> None:
+        day = _to_date(effective_from).isoformat()
+        with self.tx() as conn:
+            for key, value in items.items():
+                conn.execute(
+                    "INSERT INTO process_config(key, value, effective_from, updated_by, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?) "
+                    "ON CONFLICT(key, effective_from) DO UPDATE SET "
+                    "  value = excluded.value, "
+                    "  updated_by = excluded.updated_by, "
+                    "  updated_at = excluded.updated_at",
+                    (key, str(value), day, updated_by, _now()),
+                )
+
+    # ---------- 批次 ----------
+
+    def batch_exists(self, batch_id: str) -> bool:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM batch WHERE batch_id = ? LIMIT 1", (batch_id,)
+            ).fetchone()
+        return row is not None
+
+    def get_batch(self, batch_id: str) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute("SELECT * FROM batch WHERE batch_id = ?", (batch_id,)).fetchone()
+        return _row_to_dict(row)
+
+    def list_batches(self, status: str | None = None, limit: int = 200) -> list[dict]:
+        sql = (
+            "SELECT b.batch_id, b.cell_line, b.passage, b.status, b.note, b.created_at, "
+            "  (SELECT ab_in.batch_id FROM action_batch ab_out "
+            "     JOIN action_batch ab_in ON ab_in.action_id = ab_out.action_id "
+            "    WHERE ab_out.batch_id = b.batch_id AND ab_out.role = 'OUTPUT' "
+            "      AND ab_in.role = 'INPUT' LIMIT 1) AS parent_batch_id "
+            "FROM batch b"
+        )
+        params: list = []
+        if status:
+            sql += " WHERE b.status = ?"
+            params.append(status)
+        sql += " ORDER BY b.created_at DESC, b.batch_id DESC LIMIT ?"
+        params.append(int(limit))
+        with self.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+    def generate_batch_id(
+        self, cell_line: str, passage: int, on_date=None, template: str | None = None
+    ) -> str:
+        """按工艺表中的模板生成唯一批次号，冲突时 seq 递增。"""
+        day = _to_date(on_date)
+        template = template or self.get_process_config("batch.id_template", day)
+        if not template:
+            template = DEFAULT_PROCESS_CONFIG["batch.id_template"]
+        slug = "".join(ch for ch in cell_line.strip() if ch.isalnum() or ch in "-_") or "CELL"
+        for seq in range(1, 1000):
+            candidate = template.format(
+                cell_line=slug,
+                passage=passage,
+                date=day.strftime("%Y%m%d"),
+                seq=seq,
+            )
+            if not self.batch_exists(candidate):
+                return candidate
+        raise RuntimeError(f"批次号生成失败：模板 {template} 已用尽 seq 1..999")
+
+    def create_batch(
+        self,
+        batch_id: str,
+        cell_line: str,
+        passage: int | None = None,
+        status: str = "ACTIVE",
+        note: str = "",
+        created_at: str | None = None,
+    ) -> None:
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO batch(batch_id, cell_line, passage, status, note, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (batch_id, cell_line, passage, status, note, created_at or _now()),
+            )
+
+    # ---------- 动作 ----------
+
+    def create_action(
+        self,
+        action_type: str,
+        action_date=None,
+        operator: str = "",
+        note: str = "",
+        params: dict | None = None,
+        inputs=(),
+        outputs=(),
+    ) -> int:
+        if action_type not in ACTION_TYPES:
+            raise ValueError(f"未知动作类型 {action_type}，可选：{', '.join(ACTION_TYPES)}")
+        day = _to_date(action_date).isoformat()
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO action(type, action_date, operator, note, params_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    action_type,
+                    day,
+                    operator,
+                    note,
+                    json.dumps(params or {}, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+            action_id = cursor.lastrowid
+            for role, batch_ids in (("INPUT", inputs), ("OUTPUT", outputs)):
+                for batch_id in batch_ids:
+                    conn.execute(
+                        "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                        "VALUES (?, ?, ?)",
+                        (action_id, batch_id, role),
+                    )
+        return action_id
+
+    def list_actions(self, batch_id: str | None = None, limit: int = 100) -> list[dict]:
+        sql = (
+            "SELECT a.action_id, a.type, a.action_date, a.operator, a.note, a.params_json, "
+            "       a.created_at "
+            "FROM action a"
+        )
+        params: list = []
+        if batch_id:
+            sql += (
+                " WHERE a.action_id IN ("
+                "   SELECT action_id FROM action_batch WHERE batch_id = ?)"
+            )
+            params.append(batch_id)
+        sql += " ORDER BY a.action_id DESC LIMIT ?"
+        params.append(int(limit))
+        with self.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            actions = []
+            for row in rows:
+                item = dict(row)
+                links = conn.execute(
+                    "SELECT batch_id, role FROM action_batch WHERE action_id = ?",
+                    (item["action_id"],),
+                ).fetchall()
+                item["inputs"] = [r["batch_id"] for r in links if r["role"] == "INPUT"]
+                item["outputs"] = [r["batch_id"] for r in links if r["role"] == "OUTPUT"]
+                item["params"] = json.loads(item.pop("params_json") or "{}")
+                actions.append(item)
+        return actions
+
+    def get_lineage(self, batch_id: str, max_depth: int = 50) -> list[dict]:
+        """沿 INPUT 边向上追溯祖先，返回 [父, 祖父, ...]。"""
+        lineage: list[dict] = []
+        current = batch_id
+        seen = {batch_id}
+        for _ in range(max_depth):
+            with self.read() as conn:
+                row = conn.execute(
+                    "SELECT ab_in.batch_id FROM action_batch ab_out "
+                    "  JOIN action_batch ab_in ON ab_in.action_id = ab_out.action_id "
+                    " WHERE ab_out.batch_id = ? AND ab_out.role = 'OUTPUT' "
+                    "   AND ab_in.role = 'INPUT' LIMIT 1",
+                    (current,),
+                ).fetchone()
+            if row is None:
+                break
+            parent = row["batch_id"]
+            if parent in seen:
+                break
+            seen.add(parent)
+            lineage.append(self.get_batch(parent) or {"batch_id": parent})
+            current = parent
+        return lineage
+
+    # ---------- 传代记录（一个业务动作，落在一次事务里） ----------
+
+    def record_passage(
+        self,
+        *,
+        batch_id: str,
+        cell_line: str,
+        passage: int,
+        on_date=None,
+        operator: str = "",
+        note: str = "",
+        parent_batch_id: str | None = None,
+        counts,
+        metrics: dict,
+        verdict: str,
+        details: str = "",
+        c2: float | None = None,
+        v2: float | None = None,
+        v1: float | None = None,
+        medium: float | None = None,
+        label_path: str | None = None,
+        label_fields: dict | None = None,
+        params: dict | None = None,
+    ) -> int:
+        """记录一次 SPLIT：新批次 + 动作 + 计数记录，同一事务。"""
+        day = _to_date(on_date).isoformat()
+        with self.tx() as conn:
+            conn.execute(
+                "INSERT INTO batch(batch_id, cell_line, passage, status, note, created_at) "
+                "VALUES (?, ?, ?, 'ACTIVE', ?, ?)",
+                (batch_id, cell_line, passage, note, _now()),
+            )
+            cursor = conn.execute(
+                "INSERT INTO action(type, action_date, operator, note, params_json, created_at) "
+                "VALUES ('SPLIT', ?, ?, ?, ?, ?)",
+                (
+                    day,
+                    operator,
+                    note,
+                    json.dumps(params or {}, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+            action_id = cursor.lastrowid
+            if parent_batch_id:
+                conn.execute(
+                    "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                    "VALUES (?, ?, 'INPUT')",
+                    (action_id, parent_batch_id),
+                )
+            conn.execute(
+                "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                "VALUES (?, ?, 'OUTPUT')",
+                (action_id, batch_id),
+            )
+            conn.execute(
+                "INSERT INTO count_record("
+                " action_id, batch_id, raw_counts_json, avg_density, rd, cv, range_value,"
+                " verdict, check_details, c2, v2, v1, medium_volume,"
+                " label_path, label_fields_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    action_id,
+                    parent_batch_id,  # 计数测的是来源批次；无父批次时留空
+                    json.dumps(list(counts)),
+                    metrics.get("avg", 0.0),
+                    metrics.get("rd"),
+                    metrics.get("cv"),
+                    metrics.get("range"),
+                    verdict,
+                    details,
+                    c2,
+                    v2,
+                    v1,
+                    medium,
+                    label_path,
+                    json.dumps(label_fields or {}, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+        return action_id
+
+    def get_count_record(self, action_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM count_record WHERE action_id = ? ORDER BY count_id DESC LIMIT 1",
+                (action_id,),
+            ).fetchone()
+        item = _row_to_dict(row)
+        if item:
+            item["raw_counts"] = json.loads(item.pop("raw_counts_json") or "[]")
+            item["label_fields"] = json.loads(item.pop("label_fields_json") or "{}")
+        return item
+
+
+_db: Database | None = None
+
+
+def get_db() -> Database:
+    global _db
+    if _db is None:
+        _db = Database()
+    return _db
+
+
+def reset_db(path: str | Path | None = None) -> Database:
+    global _db
+    _db = Database(path)
+    return _db
