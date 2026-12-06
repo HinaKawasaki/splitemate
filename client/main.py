@@ -110,10 +110,29 @@ def run_app(target) -> None:
         port = int(os.environ.get("SPLITEMATE_WEB_PORT", "8550"))
         host = os.environ.get("SPLITEMATE_WEB_HOST", "127.0.0.1")
         print(f"浏览器模式：http://{host}:{port}")
-        if hasattr(ft, "run"):
-            ft.run(target, view=ft.AppView.WEB_BROWSER, host=host, port=port)
-        else:
-            ft.app(target=target, view=ft.AppView.WEB_BROWSER, host=host, port=port)
+
+        # 两个兼容性开关：
+        #   no_cdn       —— 用本地 canvaskit 资源，不从 CDN 拉，避免网络问题卡在启动画面
+        #   web_renderer —— 默认用 CanvasKit 而不是 skwasm（后者需要较新的浏览器）
+        renderer_name = os.environ.get("SPLITEMATE_WEB_RENDERER", "canvas").lower()
+        renderer = {
+            "canvas": getattr(ft.WebRenderer, "CANVAS_KIT", None),
+            "canvaskit": getattr(ft.WebRenderer, "CANVAS_KIT", None),
+            "skwasm": getattr(ft.WebRenderer, "SKWASM", None),
+            "auto": getattr(ft.WebRenderer, "AUTO", None),
+        }.get(renderer_name)
+
+        kwargs = {"view": ft.AppView.WEB_BROWSER, "host": host, "port": port}
+        if renderer is not None:
+            kwargs["web_renderer"] = renderer
+        kwargs["no_cdn"] = True
+
+        runner = ft.run if hasattr(ft, "run") else ft.app
+        try:
+            runner(target, **kwargs)
+        except TypeError:
+            # 老版本 flet 不认这些参数，退回最小调用
+            runner(target, view=ft.AppView.WEB_BROWSER, host=host, port=port)
         return
     if hasattr(ft, "run"):
         ft.run(target)
