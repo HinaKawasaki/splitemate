@@ -30,6 +30,16 @@ from api_client import ApiError, SplitMateApi  # noqa: E402
 
 DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
 
+# 高级设置里可编辑的工艺键（与 server/app.py 的 EDITABLE_CONFIG_KEYS 对应）
+CONFIG_FIELDS = (
+    [("seeding.c2.1", "周一 C2"), ("seeding.c2.2", "周二 C2"), ("seeding.c2.3", "周三 C2"),
+     ("seeding.c2.4", "周四 C2"), ("seeding.c2.5", "周五 C2"), ("seeding.c2.6", "周六 C2"),
+     ("seeding.c2.7", "周日 C2"), ("seeding.c2.default", "默认 C2")]
+    + [("qc.rd.normal", "RD 正常上限"), ("qc.rd.warn", "RD 警告上限"),
+       ("qc.cv.normal", "CV 正常上限"), ("qc.cv.warn", "CV 警告上限")]
+    + [("batch.id_template", "批次编号模板"), ("batch.default_type", "默认培养类型")]
+)
+
 # 与 server/manage_database.py 保持一致
 STATUS_LABELS = {
     "ACTIVE": "活跃",
@@ -184,6 +194,14 @@ class SplitMateApp:
             options=[ft.dropdown.Option(key="", text="（先刷新）")],
             value="",
         )
+        self.settings_fields = {
+            key: ft.TextField(label=label, width=180, text_size=13)
+            for key, label in CONFIG_FIELDS
+        }
+        self.effective_date_field = ft.TextField(
+            label="生效日期", value=datetime.date.today().isoformat(), width=150
+        )
+        self.settings_operator_field = ft.TextField(label="操作人", value="", width=150)
         self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tree_rendered_ids: list[str] = []
         self.status_note = ft.TextField(label="状态备注（可选）", width=220)
@@ -211,6 +229,7 @@ class SplitMateApp:
         self.views = {
             "passage": ft.Column(self._passage_controls(), spacing=8),
             "tree": ft.Column(self._tree_controls(), spacing=8),
+            "settings": ft.Column(self._settings_controls(), spacing=8),
         }
         self.content = ft.Container(content=self.views["passage"], expand=True, padding=12)
         self.current_view = "passage"
@@ -251,7 +270,13 @@ class SplitMateApp:
     def _passage_controls(self) -> list:
         """传代计算视图的控件（顺序即界面顺序）。"""
         return [
-            ft.Text("传代计算", size=16, weight="bold"),
+            ft.Row(
+                [
+                    ft.Text("传代计算", size=16, weight="bold"),
+                    ft.Container(expand=True),
+                    make_button("⚙ 设置", on_click=self.open_settings),
+                ]
+            ),
             ft.Row([self.parent_dd], wrap=True),
             ft.Row(
                 [self.cell_line_field, self.passage_field, self.date_field, self.volume_field],
@@ -332,6 +357,94 @@ class SplitMateApp:
                 height=520,
             ),
         ]
+
+    def _settings_controls(self) -> list:
+        """高级设置视图：C2、QC 阈值、编号体系。"""
+        weekday_fields = [self.settings_fields[f"seeding.c2.{index}"] for index in range(1, 8)]
+        qc_fields = [
+            self.settings_fields["qc.rd.normal"],
+            self.settings_fields["qc.rd.warn"],
+            self.settings_fields["qc.cv.normal"],
+            self.settings_fields["qc.cv.warn"],
+        ]
+        return [
+            ft.Row(
+                [
+                    ft.Text("高级设置", size=16, weight="bold"),
+                    ft.Container(expand=True),
+                    make_button("返回传代", on_click=lambda e: self.switch_view("passage")),
+                ]
+            ),
+            ft.Text("接种密度 C2（×10⁶ cells/mL）。留空表示该天沿用「默认」值。", size=11),
+            ft.Row(
+                weekday_fields + [self.settings_fields["seeding.c2.default"]], wrap=True
+            ),
+            ft.Divider(height=8),
+            ft.Text("可靠度校验阈值（相对偏差 RD / 变异系数 CV）", size=11),
+            ft.Row(qc_fields, wrap=True),
+            ft.Divider(height=8),
+            ft.Text("批次编号", size=11),
+            ft.Row(
+                [
+                    self.settings_fields["batch.id_template"],
+                    self.settings_fields["batch.default_type"],
+                ],
+                wrap=True,
+            ),
+            ft.Text(
+                "可用占位符：{type} {cell_line} {passage} {date} {yy} {mm} {dd} {seq:02d} {operator}",
+                size=10,
+            ),
+            ft.Divider(height=8),
+            ft.Row([self.effective_date_field, self.settings_operator_field], wrap=True),
+            ft.Row(
+                [
+                    make_button("保存设置", on_click=self.save_settings),
+                    make_button("重新加载", on_click=self.load_settings),
+                ],
+                wrap=True,
+            ),
+            ft.Text(
+                "改动从「生效日期」起用于计算；更早日期的记录仍按当时配置。", size=10
+            ),
+        ]
+
+    def open_settings(self, _event=None) -> None:
+        self.load_settings()
+        self.switch_view("settings")
+
+    def load_settings(self, _event=None) -> None:
+        try:
+            data = self.api.get_config()
+        except ApiError as exc:
+            self.set_status(f"读取设置失败：{exc}", error=True)
+            return
+        config = data.get("config") or {}
+        for key, field in self.settings_fields.items():
+            field.value = str(config.get(key, "") or "")
+        self.page.update()
+        self.set_status(f'已读取 {data.get("date")} 生效的配置')
+
+    def save_settings(self, _event=None) -> None:
+        items = {
+            key: field.value.strip()
+            for key, field in self.settings_fields.items()
+            if field.value and field.value.strip()
+        }
+        if not items:
+            self.set_status("没有填写任何设置项", error=True)
+            return
+        try:
+            data = self.api.update_config(
+                items,
+                updated_by=self.settings_operator_field.value.strip(),
+                effective_from=self.effective_date_field.value.strip() or None,
+            )
+        except ApiError as exc:
+            self.set_status(f"保存失败：{exc}", error=True)
+            return
+        self.load_settings()
+        self.set_status(f'已保存，从 {data.get("effective_from")} 起生效')
 
     def switch_view(self, name: str) -> None:
         if name not in self.views:

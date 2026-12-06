@@ -183,6 +183,28 @@ def main() -> int:
         app.set_batch_status("CONTAMINATED")
         report.check("状态标记成功", "已标记为" in app.status_text.value, app.status_text.value)
 
+    # 6.8 高级设置
+    app.open_settings()
+    report.check("进入设置视图", app.current_view == "settings", app.current_view)
+    report.check(
+        "设置已加载 C2",
+        app.settings_fields["seeding.c2.default"].value != "",
+        str(app.settings_fields["seeding.c2.default"].value),
+    )
+    app.settings_fields["seeding.c2.2"].value = "0.42"
+    app.settings_operator_field.value = "client-tester"
+    app.save_settings()
+    report.check("保存成功提示", "已保存" in app.status_text.value, app.status_text.value)
+    config_now = app.api.get_config().get("config") or {}
+    report.check(
+        "保存已生效", config_now.get("seeding.c2.2") == "0.42", str(config_now.get("seeding.c2.2"))
+    )
+    app.settings_fields["seeding.c2.3"].value = "99"
+    app.save_settings()
+    report.check("非法值被拒", "保存失败" in app.status_text.value, app.status_text.value)
+    app.switch_view("passage")
+    report.check("可返回传代视图", app.current_view == "passage", app.current_view)
+
     # 7. 父批次下拉刷新
     app.cell_line_field.value = "CELL_LINE_Y"
     app.counts_field.value = "2.5 2.55"
