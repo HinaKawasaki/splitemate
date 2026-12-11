@@ -65,6 +65,10 @@ echo " 手机浏览器打开：http://$LAN_IP:$WEB_PORT"
 echo " 接口地址：$SPLITEMATE_API"
 echo " 服务端需监听 0.0.0.0（否则手机连不上）："
 echo "   SPLITEMATE_HOST=0.0.0.0 ./run_server.sh"
+echo
+echo " 页面提示「后端未连接」时：点右上角红色胶囊，手填地址"
+echo " 或点「扫描局域网」自动找，选一个正确的即可（按会话记住）。"
+echo " 也可以直接带参数打开：http://$LAN_IP:$WEB_PORT/?api=$SPLITEMATE_API"
 echo "──────────────────────────────────────────────"
 
 exec "$PYTHON" "$ROOT/client/main.py" "$@"

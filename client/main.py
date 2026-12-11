@@ -16,6 +16,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import datetime
 import os
 import sys
@@ -25,6 +26,7 @@ import webbrowser
 import flet as ft
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import backend_discovery  # noqa: E402
 import client_settings  # noqa: E402
 import i18n  # noqa: E402
 from i18n import t  # noqa: E402
@@ -73,6 +75,18 @@ STATUS_COLORS = {
 # flet 0.2x: ft.colors / 1.x: ft.Colors
 COLORS = getattr(ft, "Colors", None) or getattr(ft, "colors", None)
 
+# 「生成标签并记录」被连点时，同一笔数据在这个秒数内只记一次。
+# 禁用按钮拦不住已经排队的第二次点击，只能按数据去重。
+RECORD_DEDUPE_SECONDS = 2.0
+
+# 响应式断点：低于这个宽度（手机、竖屏平板）把左侧栏折成顶部一行导航，
+# 并让「结果 / 标签预览」从左右并列改成上下堆叠。
+# 取 900 而不是 760：手机横屏常见 844，仍按窄屏处理更宽松。
+NARROW_BREAKPOINT = 900
+WIDE_NAV_WIDTH = 170
+# 页面 padding 12×2 + 内容区 padding 12×2，窄屏可用宽度 = 视口 - 48
+PAGE_CHROME_WIDTH = 48
+
 
 def make_button(label: str, on_click=None, visible: bool = True):
     """flet 0.2x 用 ElevatedButton(text=)，1.x 用 Button(content=)。"""
@@ -100,11 +114,80 @@ def safe_set(obj, name: str, value) -> None:
         pass
 
 
+def pad_hv(horizontal: int = 0, vertical: int = 0):
+    """0.2x 是 ft.padding.symmetric，1.x 是 ft.Padding.symmetric；都没有就退成数字。"""
+    for holder in (getattr(ft, "padding", None), getattr(ft, "Padding", None)):
+        factory = getattr(holder, "symmetric", None)
+        if callable(factory):
+            try:
+                return factory(horizontal=horizontal, vertical=vertical)
+            except Exception:  # noqa: BLE001
+                continue
+    return vertical or None
+
+
+def fmt_number(value) -> str:
+    """数字的紧凑显示：0.39 / 6.35 / 72，避免 0.39000000000000001 这种。"""
+    if value is None or value == "":
+        return "-"
+    try:
+        return f"{float(value):.4g}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def has_display() -> bool:
     """Windows / macOS 视为有桌面；Linux 看 DISPLAY 或 WAYLAND_DISPLAY。"""
     if sys.platform.startswith("win") or sys.platform == "darwin":
         return True
     return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def is_web_mode() -> bool:
+    """是否以浏览器方式运行。
+
+    与 run_app() 的判断保持一致：显式 SPLITEMATE_WEB=1，或者根本没图形界面
+    （服务端跑 flet 时必然如此）。网页版是多人共用一个进程，
+    所以「后端地址」这类偏好只能按会话存，不能写到进程所属用户的家目录。
+    """
+    return bool(os.environ.get("SPLITEMATE_WEB")) or not has_display()
+
+
+def show_dialog(page, dialog) -> None:
+    """弹窗的跨版本封装：1.x 用 page.show_dialog，0.2x 用 page.dialog + open。"""
+    opener = getattr(page, "show_dialog", None)
+    if callable(opener):
+        try:
+            opener(dialog)
+            return
+        except RuntimeError:
+            return  # 已经开着，别重复弹
+        except Exception as exc:  # noqa: BLE001 - 老版本没有这个方法
+            print(f"[splitmate] page.show_dialog 不可用，退回旧写法：{exc}", file=sys.stderr)
+    try:
+        page.dialog = dialog
+        dialog.open = True
+        page.update()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[splitmate] 打开对话框失败：{exc}", file=sys.stderr)
+
+
+def close_dialog(page) -> None:
+    """关掉最上层弹窗；没有弹窗时静默返回。"""
+    closer = getattr(page, "pop_dialog", None)
+    if callable(closer):
+        try:
+            closer()
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    dialog = getattr(page, "dialog", None)
+    if dialog is not None:
+        safe_set(dialog, "open", False)
+    try:
+        page.update()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def run_app(target) -> None:
@@ -115,7 +198,7 @@ def run_app(target) -> None:
         这台机器的 8000 被 Zotero WebDAV 占着，所以这里显式指定端口。
       * SPLITEMATE_WEB=1 可强制浏览器模式（手机也能访问）。
     """
-    want_web = bool(os.environ.get("SPLITEMATE_WEB")) or not has_display()
+    want_web = is_web_mode()
     if want_web:
         port = int(os.environ.get("SPLITEMATE_WEB_PORT", "8550"))
         host = os.environ.get("SPLITEMATE_WEB_HOST", "127.0.0.1")
@@ -156,25 +239,124 @@ def run_app(target) -> None:
 
 
 class SplitMateApp:
-    def __init__(self, page, api: SplitMateApi | None = None) -> None:
+    def __init__(
+        self,
+        page,
+        api: SplitMateApi | None = None,
+        discover_backends: bool = True,
+    ) -> None:
         self.page = page
         self.local = client_settings.load()
-        # 网页版是多人共用一个进程，不能沿用别人存过的地址
-        is_web = bool(os.environ.get("SPLITEMATE_WEB"))
-        remembered = "" if is_web else str(self.local.get("base_url") or "").strip()
-        self.is_web = is_web
-        self.api = api or SplitMateApi(remembered or DEFAULT_BASE_URL)
-        self.state: dict = {"filename": None, "last_batch": None}
+        self.is_web = is_web_mode()
+        self.discover_backends = discover_backends
+        base, browser_base = self._resolve_initial_base()
+        self.api = api or SplitMateApi(base, browser_base_url=browser_base)
+        self.api.set_connection_listener(self._on_api_reachability)
+        self.state: dict = {"filename": None, "last_batch": None, "density_result": None}
         self.batches_by_id: dict = {}
+        self.scan_hits: list = []
+        # 对话框里的控件按需创建（见 _build_connection_controls），先占位
+        self.conn_field = None
+        self.conn_browser_field = None
+        self.conn_status = None
+        self.conn_results = None
         self._build_controls()
         self._build_layout()
-        self.test_connection()
+        self.bootstrap_connection()
+
+    # ---------------- 后端地址来源 ----------------
+
+    def _session_store(self):
+        """当前浏览器会话的存储；桌面版/没有会话时返回 None。"""
+        try:
+            session = getattr(self.page, "session", None)
+            return getattr(session, "store", None)
+        except Exception:  # noqa: BLE001 - 会话已销毁时属性访问就会抛
+            return None
+
+    def _session_remembered(self) -> tuple[str, str]:
+        store = self._session_store()
+        if store is None:
+            return ("", "")
+        try:
+            return (
+                str(store.get("base_url") or "").strip(),
+                str(store.get("browser_base_url") or "").strip(),
+            )
+        except Exception:  # noqa: BLE001
+            return ("", "")
+
+    def _query_base(self) -> str:
+        """支持用 ?api=http://x:8010 指定后端，方便直接发链接给同事。"""
+        query = getattr(self.page, "query", None)
+        if query is None:
+            return ""
+        try:
+            return str(query.get("api") or "").strip()
+        except (KeyError, AttributeError, TypeError, ValueError):
+            return ""
+
+    def _env_base(self) -> str:
+        return str(os.environ.get("SPLITEMATE_API") or "").strip()
+
+    def _resolve_initial_base(self) -> tuple[str, str]:
+        """初始地址优先级：本会话手设的 > URL 参数 ?api= > 环境变量 > 桌面配置 > 内置默认。
+
+        网页版不读桌面配置（那是服务端进程所属用户的家目录，不是访问者的）。
+        """
+        if not self.is_web:
+            saved = (
+                str(self.local.get("base_url") or "").strip(),
+                str(self.local.get("browser_base_url") or "").strip(),
+            )
+        else:
+            saved = ("", "")
+
+        for base, browser in (
+            self._session_remembered(),
+            (self._query_base(), ""),
+            (self._env_base(), os.environ.get("SPLITEMATE_BROWSER_API", "").strip()),
+            saved,
+        ):
+            if base:
+                return (base, browser)
+        return (DEFAULT_BASE_URL, os.environ.get("SPLITEMATE_BROWSER_API", "").strip())
+
+    def _candidate_urls(self) -> list[str]:
+        """自动探测用的候选地址：已知的在前，局域网网卡在后。"""
+        extra = [
+            self.api.base_url,
+            self._session_remembered()[0],
+            self._query_base(),
+            self._env_base(),
+        ]
+        candidates = backend_discovery.build_candidates([item for item in extra if item])
+        browser_base = self.api.browser_base_url
+        if browser_base and browser_base not in candidates:
+            candidates.append(browser_base)
+        return candidates
 
     # ---------------- 控件 ----------------
 
     def _build_controls(self) -> None:
-        self.base_url_field = ft.TextField(
-            label=t("服务端地址"), value=self.api.base_url, width=300, text_size=13
+        # 顶栏的「后端状态」胶囊：任何时候点它都能改后端地址。
+        # 这解决了网页版自动探测不到后端时「整个界面无处可点」的死局。
+        self.conn_pill = ft.Container(
+            content=ft.Text("● " + t("检测中"), size=12, color="#616161"),
+            bgcolor="#F0F0F0",
+            padding=pad_hv(horizontal=10, vertical=5),
+            border_radius=20,
+            on_click=self.open_connection_dialog,
+        )
+        safe_set(self.conn_pill, "tooltip", t("点击设置后端地址"))
+
+        # 连不上时横在内容区顶部的红色提示条
+        self.conn_banner = ft.Container(
+            content=ft.Text("", size=12),
+            padding=10,
+            border_radius=8,
+            bgcolor="#FFEBEE",
+            visible=False,
         )
         self.status_text = ft.Text(value="就绪", size=12)
 
@@ -207,6 +389,52 @@ class SplitMateApp:
         self.culture_type_field = ft.TextField(
             label=t("培养类型（填进编号的 {type}）"), value="", width=220
         )
+
+        # 「密度规划」视图：细胞用途 → 目标密度。
+        # 算法在服务端 server/density.py，这里只负责收参数、展示结果、填入 C2。
+        self.plan_cell_line_field = ft.TextField(
+            label=t("细胞系"), value="", width=160, hint_text="如 HEK293"
+        )
+        self.plan_use_case_field = ft.TextField(
+            label=t("细胞用途"), value="扩增", width=150, hint_text="扩增 / 转染"
+        )
+        self.plan_low_field = ft.TextField(
+            label=t("对数期密度下限（×10⁶/mL）"), value="", width=230
+        )
+        self.plan_high_field = ft.TextField(
+            label=t("对数期密度上限（×10⁶/mL）"), value="", width=230
+        )
+        self.plan_expected_field = ft.TextField(
+            label=t("下次取样期望密度（×10⁶/mL）"), value="", width=250
+        )
+        self.plan_interval_field = ft.TextField(
+            label=t("距下次取样"), value="72", width=120
+        )
+        self.plan_interval_unit = ft.Dropdown(
+            label=t("单位"),
+            width=100,
+            value="小时",
+            options=[
+                ft.dropdown.Option(key="小时", text=t("小时")),
+                ft.dropdown.Option(key="天", text=t("天")),
+            ],
+        )
+        self.plan_td_field = ft.TextField(
+            label=t("倍增时间 Td（小时，可选）"), value="", width=210
+        )
+        self.plan_current_field = ft.TextField(
+            label=t("本次实测密度（可选）"), value="", width=190
+        )
+        self.plan_volume_field = ft.TextField(
+            label=t("目标体积 V2（可选，mL）"), value="", width=200
+        )
+        self.plan_apply_button = make_button(
+            t("填入传代 C2"), on_click=self.apply_plan_density, visible=False
+        )
+        self.plan_result_column = ft.Column(
+            spacing=4, scroll=ft.ScrollMode.AUTO, height=220
+        )
+
         self.parent_dd = ft.Dropdown(
             label=t("父批次（先选这个，会自动带出细胞系与代次）"),
             width=360,
@@ -253,12 +481,38 @@ class SplitMateApp:
         self.status_note = ft.TextField(label=t("状态备注（可选）"), width=220)
         self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
         self.label_image = ft.Image(src="", width=340, visible=False)
+        # 图片是浏览器去后端取的（跨源）：地址填错或服务端没带 CORS 头时，
+        # 原来只会留一块空白，看起来跟「没生成」一模一样。给一块可读的提示。
+        safe_set(
+            self.label_image,
+            "error_content",
+            ft.Text(
+                t("标签图片加载失败：点右上角胶囊，把「浏览器地址」填成局域网 IP"),
+                size=11,
+                color=COLORS.RED,
+            ),
+        )
         self.label_url_field = ft.TextField(
             label=t("标签地址（可复制到浏览器打印）"), value="", read_only=True, width=360, text_size=11
         )
         self.force_button = make_button(
             "仍要记录（强制）", on_click=lambda e: self.do_record(force=True), visible=False
         )
+        self.record_button = make_button(
+            t("生成标签并记录"), on_click=lambda e: self.do_record()
+        )
+
+        # 按钮下方的即时反馈。顶部状态栏在页首，手机上点按钮时早就滚出屏幕了：
+        # 点完屏幕一动不动，用户就会说「按钮没反应」，其实记录已经写进去了。
+        self.action_status = ft.Container(
+            content=ft.Text("", size=12),
+            padding=pad_hv(horizontal=10, vertical=6),
+            border_radius=6,
+            bgcolor="#ECEFF1",
+            visible=False,
+        )
+        self._recording = False
+        self._last_record = None
 
     def _build_layout(self) -> None:
         font_path = os.path.join(ASSETS_DIR, UI_FONT_FILE)
@@ -273,23 +527,37 @@ class SplitMateApp:
         safe_set(self.page, "padding", 12)
         safe_set(self.page, "scroll", ft.ScrollMode.AUTO)
 
+        # 两套导航共用同一份状态：宽屏用左侧栏，窄屏（手机）把它折成内容上方的一行按钮。
+        # 一个 Flet 控件只能挂在一个父控件里，所以这里建两份、状态同步（见 switch_view）。
         self.nav_buttons: dict = {}
+        self.nav_mobile_buttons: dict = {}
         nav_column = ft.Column(spacing=6)
-        for key, label in (("passage", "传代计算"), ("tree", "批次谱系")):
+        mobile_nav_row = ft.Row([], spacing=4, wrap=True)
+        for key, label in (
+            ("passage", "传代计算"),
+            ("density", "密度规划"),
+            ("tree", "批次谱系"),
+        ):
             button = make_button(t(label), on_click=(lambda e, k=key: self.switch_view(k)))
             self.nav_buttons[key] = button
             nav_column.controls.append(button)
 
+            mirror = make_button(t(label), on_click=(lambda e, k=key: self.switch_view(k)))
+            self.nav_mobile_buttons[key] = mirror
+            mobile_nav_row.controls.append(mirror)
+
         self.views = {
             "passage": ft.Column(self._passage_controls(), spacing=8),
+            "density": ft.Column(self._density_controls(), spacing=8),
             "tree": ft.Column(self._tree_controls(), spacing=8),
             "settings": ft.Column(self._settings_controls(), spacing=8),
         }
         self.content = ft.Container(content=self.views["passage"], expand=True, padding=12)
         self.current_view = "passage"
         self.nav_buttons["passage"].disabled = True
+        self.nav_mobile_buttons["passage"].disabled = True
 
-        nav_box = ft.Container(
+        self.nav_box = ft.Container(
             content=ft.Column(
                 [
                     ft.Text(t("SplitMate"), size=15, weight="bold"),
@@ -298,18 +566,24 @@ class SplitMateApp:
                 ],
                 spacing=6,
             ),
-            width=170,
+            width=WIDE_NAV_WIDTH,
             bgcolor="#F4F4F6",
             padding=10,
             border_radius=10,
         )
+        # 窄屏时显示的一行导航（默认隐藏，_apply_layout 按宽度切换）
+        self.nav_mobile = mobile_nav_row
+        self.nav_mobile.visible = False
 
+        # 注意：这里不能用 Row(wrap=True) —— flet 1.x 里 wrap 与 expand 子控件同时出现时
+        # 整行会被渲染成一块灰色占位（整页都跟着白屏），所以顶栏保持单行，
+        # 状态消息单独占一行，窄屏也不会挤爆。
         self.page.add(
             ft.Row(
                 [
                     ft.Text(t("SplitMate"), size=20, weight="bold"),
                     ft.Container(expand=True),
-                    self.status_text,
+                    self.conn_pill,
                     make_button(
                         "EN" if i18n.get_language() == "zh" else "中文",
                         on_click=self.toggle_language,
@@ -317,13 +591,128 @@ class SplitMateApp:
                 ],
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
+            self.status_text,
             ft.Divider(height=8),
+            self.conn_banner,
+            self.nav_mobile,
             ft.Row(
-                [nav_box, self.content],
+                [self.nav_box, self.content],
                 expand=True,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
         )
+
+        # 记住控件设计时的宽度，窄屏按可用宽度收缩，宽屏再还原
+        self.is_narrow: bool | None = None
+        self._last_layout_width = 0.0
+        self._collect_width_prefs()
+        safe_set(self.page, "on_resize", self._on_page_resize)
+        self._apply_layout(getattr(self.page, "width", None))
+
+    # ---------------- 响应式布局 ----------------
+
+    def _collect_width_prefs(self) -> None:
+        """收集控件自带的固定宽度。
+
+        手机屏只有 300~400 逻辑像素，而「计数结果」输入框设计了 520 px，
+        不收缩就会整块溢出、看不清内容。这里把宽度记下来，窄屏统一取 min。
+        """
+
+        self._width_prefs: dict = {}
+
+        def visit(control) -> None:
+            if control is None:
+                return
+            width = getattr(control, "width", None)
+            if isinstance(width, (int, float)) and width > 0:
+                self._width_prefs[id(control)] = (control, float(width))
+            for attr in ("controls", "content"):
+                child = getattr(control, attr, None)
+                if isinstance(child, (list, tuple)):
+                    for item in child:
+                        visit(item)
+                elif child is not None:
+                    visit(child)
+
+        for view in self.views.values():
+            visit(view)
+        visit(self.nav_box)
+
+    def _on_page_resize(self, event) -> None:
+        """浏览器窗口缩放 / 手机横竖屏切换时重排。"""
+        width = getattr(event, "width", None) or getattr(self.page, "width", None)
+        try:
+            self._apply_layout(width)
+        except Exception as exc:  # noqa: BLE001 - 排版失败不应该把整个界面打断
+            print(f"[layout] 重排失败：{exc}", file=sys.stderr)
+
+    def _apply_layout(self, width=None) -> None:
+        """按视口宽度切换布局。
+
+        宽屏：左侧导航栏 +「结果 / 标签预览」左右并列。
+        窄屏：导航折成顶部一行按钮，两栏上下堆叠，输入框收缩到屏宽。
+        """
+        try:
+            width = float(width if width is not None else getattr(self.page, "width", 0) or 0)
+        except (TypeError, ValueError):
+            width = 0.0
+        if width <= 0:
+            width = self._last_layout_width or 1200.0
+
+        narrow = width < NARROW_BREAKPOINT
+        mode_changed = narrow != self.is_narrow
+        self.is_narrow = narrow
+        self._last_layout_width = width
+        avail = max(240.0, width - PAGE_CHROME_WIDTH)
+
+        if mode_changed:
+            self.nav_box.visible = not narrow
+            self.nav_mobile.visible = narrow
+            if narrow:
+                self.results_section.controls = [self.result_panel, self.label_panel]
+            else:
+                self.results_section.controls = [
+                    ft.Row(
+                        [self.result_panel, self.label_panel],
+                        spacing=16,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    )
+                ]
+            for key in self.nav_buttons:
+                disabled = key == self.current_view
+                self.nav_buttons[key].disabled = disabled
+                self.nav_mobile_buttons[key].disabled = disabled
+
+        for control, preferred in self._width_prefs.values():
+            control.width = min(preferred, avail) if narrow else preferred
+
+        if narrow:
+            # 传到手机上：结果与标签各占一整行，标签图不超出屏宽
+            self.result_panel.width = avail
+            self.label_panel.width = avail
+            self.label_image.width = min(340.0, avail)
+            self.label_url_field.width = avail
+            # 手机上让结果区按内容自然长高，别留一块 230px 的空白
+            self.result_column.height = None
+            self.plan_result_column.height = None
+        else:
+            inner = max(320.0, width - 24 - WIDE_NAV_WIDTH - 10 - 24)
+            label_w = max(240.0, min(380.0, inner * 0.36))
+            result_w = max(260.0, inner - label_w - 16.0)
+            self.result_panel.width = result_w
+            self.label_panel.width = label_w
+            self.label_image.width = max(120.0, min(340.0, label_w - 16.0))
+            self.label_url_field.width = max(160.0, label_w - 24.0)
+            self.result_column.height = 230
+            self.plan_result_column.height = 220
+
+        if os.environ.get("SPLITEMATE_DEBUG_LAYOUT"):
+            print(
+                f"[layout] {time.strftime('%H:%M:%S')} w={width:.0f} "
+                f"page.width={getattr(self.page, 'width', None)} narrow={narrow}",
+                flush=True,
+            )
+        self.page.update()
 
     def _passage_controls(self) -> list:
         """传代计算视图的控件（顺序即界面顺序）。"""
@@ -350,31 +739,100 @@ class SplitMateApp:
                 [
                     make_button(t("计算配方"), on_click=self.do_calc),
                     make_button(t("预览批次号"), on_click=self.preview_batch_id),
-                    make_button(t("生成标签并记录"), on_click=lambda e: self.do_record()),
+                    self.record_button,
                     self.close_parent_check,
                     self.force_button,
                 ],
                 wrap=True,
             ),
+            self.action_status,
             ft.Divider(height=8),
             self.verdict_banner,
+            self._results_section(),
+        ]
+
+    def _results_section(self):
+        """「结果 + 标签预览」区。
+
+        宽屏左右并列，窄屏上下堆叠（由 _apply_layout 切换），
+        否则手机上 600 + 380 的两栏会被裁掉右半边的标签按钮。
+        """
+        self.result_panel = ft.Column(
+            [ft.Text(t("结果"), size=14, weight="bold"), self.result_column],
+            width=600,
+        )
+        self.label_panel = ft.Column(
+            [
+                ft.Text(t("标签预览"), size=14, weight="bold"),
+                self.label_image,
+                make_button(t("下载 / 打印标签"), on_click=self.download_label),
+                self.label_url_field,
+            ],
+            width=380,
+        )
+        self.results_section = ft.Column([], spacing=8)
+        return self.results_section
+
+    def _density_controls(self) -> list:
+        """密度规划视图：细胞用途 → 目标接种密度（算法在服务端）。"""
+        return [
             ft.Row(
                 [
-                    ft.Column(
-                        [ft.Text(t("结果"), size=14, weight="bold"), self.result_column],
-                        width=600,
-                    ),
-                    ft.Column(
-                        [
-                            ft.Text(t("标签预览"), size=14, weight="bold"),
-                            self.label_image,
-                            make_button(t("下载 / 打印标签"), on_click=self.download_label),
-                            self.label_url_field,
-                        ],
-                        width=380,
-                    ),
+                    ft.Text(t("密度规划"), size=16, weight="bold"),
+                    ft.Container(expand=True),
+                    make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
+                ]
+            ),
+            ft.Text(
+                t(
+                    "根据对数生长期密度范围、下次取样期望密度和间隔，"
+                    "推算本次建议的目标接种密度 C2。"
+                ),
+                size=11,
+            ),
+            ft.Row(
+                [
+                    self.plan_cell_line_field,
+                    self.plan_use_case_field,
+                    ft.TextButton("扩增", on_click=lambda e: self._set_use_case("扩增")),
+                    ft.TextButton("转染", on_click=lambda e: self._set_use_case("转染")),
                 ],
-                vertical_alignment=ft.CrossAxisAlignment.START,
+                wrap=True,
+            ),
+            ft.Row(
+                [self.plan_low_field, self.plan_high_field, self.plan_expected_field],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    self.plan_interval_field,
+                    self.plan_interval_unit,
+                    self.plan_td_field,
+                    self.plan_current_field,
+                    self.plan_volume_field,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    make_button(t("计算目标密度"), on_click=self.do_density_plan),
+                    self.plan_apply_button,
+                ],
+                wrap=True,
+            ),
+            ft.Container(
+                content=self.plan_result_column,
+                padding=12,
+                border_radius=10,
+                bgcolor="#FAFAFA",
+                height=260,
+            ),
+            ft.Text(
+                t(
+                    "算法由服务端 server/density.py 提供；未接入时这里显示「算法待接入」，"
+                    "输入校验与接口已经可用。"
+                ),
+                size=10,
             ),
         ]
 
@@ -516,7 +974,7 @@ class SplitMateApp:
         """中英切换：重建整个界面（未保存的输入会丢）。"""
         i18n.set_language("en" if i18n.get_language() == "zh" else "zh")
         self.page.controls.clear()
-        self.state = {"filename": None, "last_batch": None}
+        self.state = {"filename": None, "last_batch": None, "density_result": None}
         self._build_controls()
         self._build_layout()
         self.test_connection()
@@ -524,33 +982,421 @@ class SplitMateApp:
     def switch_view(self, name: str) -> None:
         if name not in self.views:
             return
+        if name == "density":
+            self._prefill_density_form()
         self.content.content = self.views[name]
         for key, button in self.nav_buttons.items():
+            button.disabled = key == name
+        for key, button in self.nav_mobile_buttons.items():
             button.disabled = key == name
         self.current_view = name
         self.page.update()
 
-    # ---------------- 工具 ----------------
+    def _prefill_density_form(self) -> None:
+        """从传代页带过来细胞系和体积，少填两个框；用户已经填过的不覆盖。"""
+        if not (self.plan_cell_line_field.value or "").strip():
+            self.plan_cell_line_field.value = (self.cell_line_field.value or "").strip()
+        if not (self.plan_volume_field.value or "").strip():
+            self.plan_volume_field.value = (self.volume_field.value or "").strip()
 
-    def set_status(self, message: str, error: bool = False) -> None:
-        self.status_text.value = i18n.t_dynamic(message)
-        self.status_text.color = COLORS.RED if error else COLORS.GREEN
+    def _set_use_case(self, value: str) -> None:
+        self.plan_use_case_field.value = value
         self.page.update()
 
-    def apply_base_url(self, _event=None) -> None:
-        url = self.base_url_field.value.strip() or DEFAULT_BASE_URL
-        self.api = SplitMateApi(url)
-        self._remember_base_url(url)
+    # ---------------- 工具 ----------------
+
+    def set_status(self, message: str, error: bool = False, warning: bool = False) -> None:
+        self.status_text.value = i18n.t_dynamic(message)
+        if error:
+            color = COLORS.RED
+        elif warning:
+            color = COLORS.ORANGE
+        else:
+            color = COLORS.GREEN
+        self.status_text.color = color
+        self.page.update()
+
+    def set_action_status(self, message: str = "", kind: str = "info") -> None:
+        """在「生成标签并记录」按钮下方给一句即时反馈。
+
+        顶部的状态栏在页首：手机上一屏放不下整个表单，用户滚到按钮这里时
+        状态栏早就不在视野里了。点了按钮如果原地没有任何变化，看起来就是
+        「没反应」——所以把「正在生成 / 已记录 / 失败原因」写在按钮下方。
+        """
+        palette = {
+            "ok": ("#E8F5E9", "#1B5E20"),
+            "error": ("#FFEBEE", "#B71C1C"),
+            "warning": ("#FFF3E0", "#E65100"),
+            "info": ("#ECEFF1", "#37474F"),
+        }
+        bg, fg = palette.get(kind, palette["info"])
+        self.action_status.bgcolor = bg
+        self.action_status.content.value = i18n.t_dynamic(message) if message else ""
+        self.action_status.content.color = fg
+        self.action_status.visible = bool(message)
+
+    def _set_recording(self, busy: bool) -> None:
+        """记录期间禁用按钮：既防连点记两条，也让用户看到「正在做事」。"""
+        self._recording = busy
+        try:
+            self.record_button.disabled = busy
+        except Exception:  # noqa: BLE001 - 按钮属性跨版本可能不同
+            pass
+
+    def _scroll_to_results(self, delay: float = 0.35) -> None:
+        """窄屏上把「结果 / 标签预览」滚进视野。
+
+        手机屏只有一屏高，结果区落在按钮下方一屏之外：点了按钮画面完全不动，
+        用户只能说「没反应」，而记录其实已经写进去了（刷新之后才看得到）。
+        宽屏不会触发，避免桌面端平白滚动一下。
+        """
+        if not getattr(self, "is_narrow", False):
+            return
+        runner = getattr(self.page, "run_task", None)
+        scroll_to = getattr(self.page, "scroll_to", None)
+        if not callable(runner) or not callable(scroll_to):
+            return
+
+        async def _go() -> None:
+            # 等这一帧把新内容布局完，否则滚动的还是旧高度，停在半路
+            await asyncio.sleep(delay)
+            # 滚两次：第一次先让「结果 / 标签」进视野；标签图是浏览器异步加载的，
+            # 图撑开高度后页面会再长一截，第二次补滚到新的底部。
+            for pause in (0.0, 0.9):
+                if pause:
+                    await asyncio.sleep(pause)
+                try:
+                    await scroll_to(offset=-1, duration=300)  # -1：滚到页面最底
+                except Exception:  # noqa: BLE001 - 滚动失败不该影响已经生成的结果
+                    return
+
+        try:
+            runner(_go)
+        except Exception:  # noqa: BLE001 - 页面已关闭 / 老版本没有 run_task
+            pass
+
+    def run_in_background(self, handler) -> None:
+        """后台跑一段逻辑，别把界面卡住。
+
+        Flet 网页版首屏如果被网络超时堵住，用户看到的就是一片空白，
+        这正是「扫描不到后端」最难受的地方，所以探测一律放后台。
+        没有真 page（测试用的 MockPage）或 run_thread 不支持时同步执行。
+        """
+        runner = getattr(self.page, "run_thread", None)
+        if callable(runner):
+            try:
+                runner(handler)
+                return
+            except Exception:  # noqa: BLE001 - 老版本 / 假 page：退回同步
+                pass
+        handler()
+
+    # ---------------- 后端连接 ----------------
+
+    def _sync_connection_ui(self, reachable: bool | None) -> None:
+        """按连通性刷新顶栏胶囊与红色横幅。"""
+        if reachable is True:
+            label, bg, fg = "后端已连接", "#E8F5E9", "#1B5E20"
+        elif reachable is False:
+            label, bg, fg = "后端未连接 · 点击设置", "#FFEBEE", "#B71C1C"
+        else:
+            label, bg, fg = "检测中", "#F0F0F0", "#616161"
+
+        pill = getattr(self, "conn_pill", None)
+        if pill is not None:
+            pill.bgcolor = bg
+            pill.content = ft.Text("● " + t(label), size=12, color=fg)
+
+        banner = getattr(self, "conn_banner", None)
+        if banner is not None:
+            banner.visible = reachable is False
+            if reachable is False:
+                # 同样避开 wrap + expand 的组合，用 SPACE_BETWEEN 撑开
+                banner.content = ft.Row(
+                    [
+                        ft.Text(
+                            f'后端未连接：{self.api.base_url}　请确认服务端已启动，'
+                            "或换一个可达的地址。",
+                            size=12,
+                            color="#B71C1C",
+                        ),
+                        ft.TextButton(
+                            t("设置后端地址"), on_click=self.open_connection_dialog
+                        ),
+                    ],
+                    alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                )
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001 - 页面已关闭/在非 UI 线程
+            pass
+
+    def _on_api_reachability(self, reachable: bool) -> None:
+        """api_client 发现连不上（或恢复）时回调，不需要每个接口各自判断。"""
+        try:
+            self._sync_connection_ui(reachable)
+        except Exception:  # noqa: BLE001 - 回调不能影响业务请求
+            pass
+
+    def bootstrap_connection(self) -> None:
+        """启动时的连接策略：先试当前地址 → 不行就在后台自动探测 → 再不行交给用户。"""
+        try:
+            info = self.api.health()
+        except ApiError:
+            if not getattr(self, "discover_backends", True):
+                self._sync_connection_ui(False)
+                self.set_status(
+                    "没有扫描到后端服务：请点右上角状态胶囊手动填写地址", error=True
+                )
+                return
+            self._sync_connection_ui(None)
+            self.set_status("正在自动探测后端…")
+            self.run_in_background(self._auto_discover)
+            return
+        self._after_connected(info)
+
+    def _auto_discover(self) -> None:
+        hits = backend_discovery.discover(self._candidate_urls(), timeout=0.7)
+        if not hits:
+            self._sync_connection_ui(False)
+            self.set_status(
+                "没有扫描到后端服务：请点右上角状态胶囊手动填写地址", error=True
+            )
+            return
+
+        self.scan_hits = hits
+        url, info = hits[0]
+        self._switch_api(url)
+        self._remember_base_url(url, browser_base="")
+        extra = f"（共发现 {len(hits)} 个，可在「后端连接」里切换）" if len(hits) > 1 else ""
+        self._after_connected(info)
+        self.set_status(f"已自动找到后端 {url}{extra}")
+
+    def _after_connected(self, info: dict) -> None:
+        self._sync_connection_ui(True)
+        self.set_status(
+            f'已连接 v{info.get("version")} · 批次 {info.get("db_batches")} 条'
+            f' · 标签 {info.get("label", {}).get("size_mm")} mm'
+        )
         self.refresh_batches()
 
-    def _remember_base_url(self, url: str) -> None:
-        """把服务器地址存起来，下次启动不用重填（APK 场景尤其需要）。"""
-        if getattr(self, "is_web", False):
-            return  # 网页版不落盘，避免覆盖其他使用者的地址
+    def _switch_api(self, base_url: str, browser_base: str = "") -> None:
+        self.api = SplitMateApi(base_url, browser_base_url=browser_base)
+        self.api.set_connection_listener(self._on_api_reachability)
+
+    def apply_base_url(self, _event=None, url: str | None = None, browser_url: str | None = None) -> None:
+        """应用用户手填的地址（「应用并保存」按钮 / 扫描结果里的「用这个」）。
+
+        先切过去再验证：用户既然点应用了，说明他就是要这个地址；
+        验证结果只影响提示与横幅，不悄悄改回旧值。
+        """
+        if url is None:
+            raw = str(getattr(self.conn_field, "value", "") or "")
+            raw_browser = str(getattr(self.conn_browser_field, "value", "") or "")
+        else:
+            raw, raw_browser = url, str(browser_url or "")
+
+        try:
+            base = backend_discovery.normalize_base_url(raw)
+            browser_base = (
+                backend_discovery.normalize_base_url(raw_browser)
+                if raw_browser.strip()
+                else ""
+            )
+        except ValueError as exc:
+            self._dialog_status(f"地址格式不对：{exc}", error=True)
+            return
+        if not base:
+            self._dialog_status("请先填写服务端地址，或点「扫描局域网」自动找", error=True)
+            return
+
+        self._switch_api(base, browser_base)
+        self._remember_base_url(base, browser_base)
+        if self.conn_field is not None:
+            self.conn_field.value = base
+            self.conn_browser_field.value = browser_base
+
+        try:
+            info = self.api.health()
+        except ApiError as exc:
+            self._sync_connection_ui(False)
+            self._dialog_status(f"地址已切换，但连不上：{exc}", error=True)
+            self.set_status(f"连接失败：{exc}", error=True)
+            return
+
+        self._after_connected(info)
+        self._dialog_status(f"连接成功：{base}", error=False)
+        close_dialog(self.page)
+        self.set_status(f'已连接 {base} · v{info.get("version")}')
+
+    def open_connection_dialog(self, _event=None) -> None:
+        """「后端连接」对话框：手填地址 / 扫描局域网 / 测试 / 应用。"""
+        self._build_connection_controls()
+        dialog = ft.AlertDialog(
+            title=ft.Text(t("后端连接")),
+            content=self.conn_panel,
+            actions=[
+                ft.TextButton(t("关闭"), on_click=lambda e: close_dialog(self.page)),
+                make_button(t("应用并保存"), on_click=self.apply_base_url),
+            ],
+            actions_alignment=ft.MainAxisAlignment.END,
+        )
+        show_dialog(self.page, dialog)
+
+    def _build_connection_controls(self) -> None:
+        """每次打开都重建：flet 的弹窗关掉后不能直接复用同一个实例。"""
+        current = self.api.base_url
+        browser = self.api.browser_base_url if self.api.browser_base_url != current else ""
+        self.conn_field = ft.TextField(
+            label=t("服务端地址"),
+            value=current,
+            width=440,
+            text_size=13,
+            hint_text="http://192.168.1.5:8010",
+        )
+        self.conn_browser_field = ft.TextField(
+            label=t("浏览器地址（可选，标签图片用，留空=同上）"),
+            value=browser,
+            width=440,
+            text_size=13,
+            hint_text=t("手机访问时填局域网 IP"),
+        )
+        self.conn_status = ft.Text("", size=12)
+        self.conn_results = ft.Column(spacing=4)
+        self.conn_results.controls = (
+            self._result_rows(self.scan_hits)
+            if self.scan_hits
+            else [
+                ft.Text(
+                    t("点「扫描局域网」自动找，或直接填地址后点「应用并保存」。"),
+                    size=11,
+                )
+            ]
+        )
+
+        self.conn_panel = ft.Column(
+            [
+                ft.Text(
+                    t("网页版的 Python 跑在服务端，自动探测不到时请在这里手动指定。"),
+                    size=11,
+                ),
+                self.conn_field,
+                self.conn_browser_field,
+                ft.Row(
+                    [
+                        make_button(t("测试连接"), on_click=self.test_dialog_address),
+                        make_button(t("扫描局域网"), on_click=self.scan_backends),
+                    ],
+                    spacing=8,
+                ),
+                self.conn_status,
+                ft.Text(t("探测结果"), size=12, weight="bold"),
+                self.conn_results,
+            ],
+            width=470,
+            spacing=8,
+        )
+        # 关键：Column 默认 mainAxisSize.max，放进 AlertDialog 会把弹窗撑满整屏。
+        # tight=True 让它按内容高度收缩（老版本没有这个属性就跳过）。
+        safe_set(self.conn_panel, "tight", True)
+
+    def _scan_row(self, url: str, info: dict):
+        return ft.Row(
+            [
+                ft.Text(f'{url} · v{info.get("version")}', size=12),
+                ft.Container(expand=True),
+                ft.TextButton(
+                    t("用这个"),
+                    on_click=lambda e, u=url: self.apply_base_url(url=u),
+                ),
+            ],
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+    def _result_rows(self, hits: list, limit: int = 8) -> list:
+        """把探测结果转成可点的行；列表太长会撑破弹窗，所以截断并注明。"""
+        rows = [self._scan_row(url, info) for url, info in hits[:limit]]
+        if len(hits) > limit:
+            rows.append(ft.Text(f"… 另有 {len(hits) - limit} 个地址未显示", size=11))
+        return rows
+
+    def _dialog_status(self, message: str, error: bool = False) -> None:
+        if self.conn_status is not None:
+            self.conn_status.value = i18n.t_dynamic(message)
+            self.conn_status.color = COLORS.RED if error else COLORS.GREEN
+        try:
+            self.page.update()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def test_dialog_address(self, _event=None) -> None:
+        """只测不切：验证输入框里的地址能不能用。"""
+        raw = str(getattr(self.conn_field, "value", "") or "")
+        try:
+            base = backend_discovery.normalize_base_url(raw)
+        except ValueError as exc:
+            self._dialog_status(f"地址格式不对：{exc}", error=True)
+            return
+        if not base:
+            self._dialog_status("请先填写服务端地址", error=True)
+            return
+        self._dialog_status("正在测试…")
+        info = backend_discovery.probe(base, timeout=self.api.health_timeout)
+        if not info:
+            self._dialog_status(f"连不上 {base}：检查地址、端口和防火墙", error=True)
+            return
+        self._dialog_status(
+            f'可用：v{info.get("version")} · 批次 {info.get("db_batches")} 条', error=False
+        )
+
+    def scan_backends(self, _event=None) -> None:
+        self._dialog_status("正在扫描局域网…")
+        self.run_in_background(self._do_scan)
+
+    def _do_scan(self) -> None:
+        hits = backend_discovery.discover(self._candidate_urls(), timeout=0.7)
+        self.scan_hits = hits
+        results = getattr(self, "conn_results", None)
+        if results is not None:
+            results.controls = (
+                self._result_rows(hits)
+                if hits
+                else [
+                    ft.Text(
+                        t("没有扫描到后端：请手填跑服务端那台机器的地址。"),
+                        size=11,
+                    )
+                ]
+            )
+        self._dialog_status(
+            f"发现 {len(hits)} 个可用后端" if hits else "没有发现可用后端",
+            error=not hits,
+        )
+
+    def _remember_base_url(self, url: str, browser_base: str = "") -> None:
+        """记住地址，下次启动不用重填。
+
+        分两种存法：
+          * 网页版：多人共用一个进程，只能存进当前浏览器会话（page.session.store），
+            否则会把 A 的地址覆盖给 B；
+          * 桌面版 / APK：写本地 JSON 文件，持久化到下次启动。
+        """
+        store = self._session_store()
+        if store is not None:
+            try:
+                store.set("base_url", url)
+                store.set("browser_base_url", browser_base or "")
+            except Exception:  # noqa: BLE001 - 会话已销毁
+                pass
+        if self.is_web:
+            return
         self.local["base_url"] = url
+        self.local["browser_base_url"] = browser_base or ""
         if not client_settings.save(self.local):
             # 写不进去不影响使用，只是下次要重填
             pass
+
 
     def _open_url(self, url: str) -> None:
         launcher = getattr(self.page, "launch_url", None)
@@ -709,39 +1555,212 @@ class SplitMateApp:
         try:
             payload = self.collect(require_meta=False)
         except ValueError as exc:
+            self.set_action_status(str(exc), "error")
             self.set_status(str(exc), error=True)
             return
         try:
             data = self.api.passage_calc(**payload)
         except ApiError as exc:
+            self.set_action_status(f"计算失败：{exc}", "error")
             self.set_status(str(exc), error=True)
             return
         self.force_button.visible = False
         self.render(data)
+        self.set_action_status("已计算，尚未写入记录", "info")
         self.set_status("已计算，尚未写入记录")
+        self._scroll_to_results()
 
     def do_record(self, force: bool = False) -> None:
+        if self._recording:
+            return  # 正在请求中，别重入
         try:
             payload = self.collect(require_meta=True)
+        except ValueError as exc:
+            self.set_action_status(str(exc), "error")
+            self.set_status(str(exc), error=True)
+            return
+
+        # 连点两下会排成两个事件：第一个跑完、按钮解锁之后第二个才轮到，
+        # 光靠禁用按钮拦不住，所以按「同样的一笔」在 2 秒内去重。
+        key = repr(sorted(payload.items()))
+        if (
+            self._last_record is not None
+            and time.monotonic() - self._last_record[0] < RECORD_DEDUPE_SECONDS
+            and self._last_record[1] == key
+        ):
+            return
+
+        # 先把「正在生成」和禁用状态推给浏览器，再发请求：
+        # 请求是阻塞的，晚一步用户就会觉得按钮按下去没反应。
+        self._set_recording(True)
+        self.set_action_status("正在生成标签…", "info")
+        self.page.update()
+        try:
+            data = self.api.create_passage(**payload, force=force)
+        except ApiError as exc:
+            self._set_recording(False)
+            self.set_action_status(f"生成失败：{exc}", "error")
+            self.set_status(str(exc), error=True)
+            return
+        except Exception:  # noqa: BLE001 - 意外异常也要把按钮解锁再抛
+            self._set_recording(False)
+            self.page.update()
+            raise
+        self._set_recording(False)
+
+        self.render(data)
+        if data.get("recorded"):
+            self._last_record = (time.monotonic(), key)
+            self.force_button.visible = False
+            self.state["last_batch"] = data.get("batch_id")
+            self.set_action_status(f'已记录：批次 {data.get("batch_id")}', "ok")
+            self.set_status(f'已记录，批次 {data.get("batch_id")}')
+            self.refresh_batches()
+            self._scroll_to_results()
+        else:
+            self.force_button.visible = True
+            self.set_action_status("未写入记录，可修正数据或强制记录", "warning")
+            self.page.update()
+            self.set_status("未写入记录，可修正数据或强制记录", error=True)
+
+    # ---------------- 密度规划 ----------------
+
+    def _density_payload(self) -> dict:
+        """收集并做基础校验；单位统一成小时，服务端还会再校验一次。"""
+
+        def read(field, label: str, optional: bool = False):
+            text = (field.value or "").strip()
+            if not text:
+                if optional:
+                    return None
+                raise ValueError(f"请填写{label}")
+            try:
+                number = float(text)
+            except ValueError:
+                raise ValueError(f"{label}必须是数字") from None
+            if number <= 0:
+                raise ValueError(f"{label}必须大于 0")
+            return number
+
+        low = read(self.plan_low_field, "对数期密度下限")
+        high = read(self.plan_high_field, "对数期密度上限")
+        if high <= low:
+            raise ValueError("对数期密度上限必须大于下限")
+        expected = read(self.plan_expected_field, "下次取样期望密度")
+        interval = read(self.plan_interval_field, "距下次取样")
+        unit = (self.plan_interval_unit.value or "小时").strip()
+        hours = interval if unit == "小时" else interval * 24
+        return {
+            "cell_line": (self.plan_cell_line_field.value or "").strip(),
+            "use_case": (self.plan_use_case_field.value or "").strip(),
+            "log_phase_low": low,
+            "log_phase_high": high,
+            "expected_density": expected,
+            "hours_until_sampling": hours,
+            "current_density": read(
+                self.plan_current_field, "本次实测密度", optional=True
+            ),
+            "target_volume_ml": read(
+                self.plan_volume_field, "目标体积", optional=True
+            ),
+            "doubling_time_h": read(self.plan_td_field, "倍增时间", optional=True),
+        }
+
+    def do_density_plan(self, _event=None) -> None:
+        try:
+            payload = self._density_payload()
         except ValueError as exc:
             self.set_status(str(exc), error=True)
             return
         try:
-            data = self.api.create_passage(**payload, force=force)
+            data = self.api.plan_density(**payload)
         except ApiError as exc:
-            self.set_status(str(exc), error=True)
+            if exc.status == 501 or (exc.payload or {}).get("algorithm_ready") is False:
+                self._render_density_stub(exc)
+                self.set_status("算法待接入：输入已校验通过", warning=True)
+                return
+            self.set_status(f"计算失败：{exc}", error=True)
             return
 
-        self.render(data)
-        if data.get("recorded"):
-            self.force_button.visible = False
-            self.state["last_batch"] = data.get("batch_id")
-            self.set_status(f'已记录，批次 {data.get("batch_id")}')
-            self.refresh_batches()
-        else:
-            self.force_button.visible = True
-            self.page.update()
-            self.set_status("未写入记录，可修正数据或强制记录", error=True)
+        self.state["density_result"] = data
+        self._render_density_result(data)
+        self.set_status("已算出建议目标密度，可填入传代计算")
+
+    def _render_density_stub(self, exc: ApiError) -> None:
+        """算法未接入时，把「已校验的输入」显示出来，证明链路是通的。"""
+        payload = exc.payload or {}
+        inputs = payload.get("inputs") or {}
+        self.plan_result_column.controls.clear()
+        self.plan_result_column.controls.append(
+            ft.Text(t("算法待接入"), weight="bold", color=COLORS.ORANGE)
+        )
+        self.plan_result_column.controls.append(ft.Text(str(exc), size=12))
+        self.plan_result_column.controls.append(
+            ft.Text(
+                f'输入已校验：对数期 {fmt_number(inputs.get("log_phase_low"))}–'
+                f'{fmt_number(inputs.get("log_phase_high"))} ×10⁶ cells/mL，'
+                f'期望 {fmt_number(inputs.get("expected_density"))}，'
+                f'间隔 {fmt_number(inputs.get("hours_until_sampling"))} h',
+                size=11,
+            )
+        )
+        for warning in payload.get("warnings") or []:
+            self.plan_result_column.controls.append(
+                ft.Text(f"⚠ {warning}", size=11, color=COLORS.ORANGE)
+            )
+        self.plan_apply_button.visible = False
+        self.page.update()
+
+    def _render_density_result(self, data: dict) -> None:
+        self.plan_result_column.controls.clear()
+        target = data.get("target_density")
+        self.plan_result_column.controls.append(
+            ft.Text(
+                f'建议目标密度 C2 = {fmt_number(target)} ×10⁶ cells/mL',
+                weight="bold",
+                size=14,
+            )
+        )
+        rows = [
+            ("扩增倍数", "fold", ""),
+            ("预计下次取样密度", "predicted_density", " ×10⁶ cells/mL"),
+            ("分裂次数", "divisions", ""),
+            ("split ratio", "split_ratio", ""),
+            ("原液 V1", "v1", " mL"),
+            ("补加培养基", "medium", " mL"),
+        ]
+        for label, key, suffix in rows:
+            if data.get(key) is None:
+                continue
+            self.plan_result_column.controls.append(
+                ft.Text(f'{label}：{fmt_number(data.get(key))}{suffix}')
+            )
+        if data.get("feasible") is False:
+            self.plan_result_column.controls.append(
+                ft.Text("⚠ 该配方无解：V1 超过目标体积", color=COLORS.RED)
+            )
+        for warning in data.get("warnings") or []:
+            self.plan_result_column.controls.append(
+                ft.Text(f"⚠ {warning}", color=COLORS.ORANGE)
+            )
+        if data.get("explain"):
+            self.plan_result_column.controls.append(
+                ft.Text(str(data["explain"]), size=11, italic=True)
+            )
+        self.plan_apply_button.visible = target is not None
+        self.page.update()
+
+    def apply_plan_density(self, _event=None) -> None:
+        """把计算结果填进传代页的 C2 输入框；只影响本次，不写工艺表。"""
+        result = self.state.get("density_result") or {}
+        target = result.get("target_density")
+        if target is None:
+            self.set_status("还没有可用的目标密度，请先计算", error=True)
+            return
+        text = fmt_number(target)
+        self.density_field.value = text
+        self.switch_view("passage")
+        self.set_status(f"已把目标密度 C2={text} 填入传代计算")
 
     def _format_tree(self, data: dict) -> str:
         """把节点/边渲染成三段文字：当前、来源链、后代。"""
@@ -930,7 +1949,9 @@ class SplitMateApp:
             card.top = y
             layer.controls.append(card)
 
-        self.tree_graph.controls.append(layer)
+        # 谱系可能比屏幕宽（手机尤其明显）：包一层横向滚动，左右滑动即可看全，
+        # 而不是被右侧裁掉一半。
+        self.tree_graph.controls.append(ft.Row([layer], scroll=ft.ScrollMode.AUTO))
 
     def show_batch_detail(self, batch_id: str) -> None:
         """点节点：显示该批次的元信息 + 产生它那次传代的完整数据。"""
@@ -1045,14 +2066,11 @@ class SplitMateApp:
         try:
             info = self.api.health()
         except ApiError as exc:
+            self._sync_connection_ui(False)
             self.set_status(f"连接失败：{exc}", error=True)
             return
-        self._remember_base_url(self.api.base_url)
-        self.set_status(
-            f'已连接 v{info.get("version")} · 批次 {info.get("db_batches")} 条'
-            f' · 标签 {info.get("label", {}).get("size_mm")} mm'
-        )
-        self.refresh_batches()
+        self._remember_base_url(self.api.base_url, self.api.browser_base_url)
+        self._after_connected(info)
 
     def refresh_batches(self) -> None:
         try:

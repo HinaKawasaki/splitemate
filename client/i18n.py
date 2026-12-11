@@ -36,6 +36,37 @@ EN: dict[str, str] = {
     "测试连接": "Test",
     "应用地址": "Apply",
     "就绪": "Ready",
+    # 后端连接
+    "检测中": "Checking…",
+    "后端已连接": "Backend connected",
+    "后端未连接 · 点击设置": "Backend offline · click to set",
+    "点击设置后端地址": "Click to set the backend address",
+    "设置后端地址": "Set backend address",
+    "后端连接": "Backend connection",
+    "浏览器地址（可选，标签图片用，留空=同上）": (
+        "Browser address (optional, for label images; blank = same)"
+    ),
+    "手机访问时填局域网 IP": "Use the LAN IP when browsing from a phone",
+    "网页版的 Python 跑在服务端，自动探测不到时请在这里手动指定。": (
+        "In web mode Python runs on the server; if auto-detection fails, "
+        "set the address here."
+    ),
+    "点「扫描局域网」自动找，或直接填地址后点「应用并保存」。": (
+        "Click Scan LAN to auto-detect, or type an address and Apply."
+    ),
+    "扫描局域网": "Scan LAN",
+    "探测结果": "Probe results",
+    "用这个": "Use this",
+    "关闭": "Close",
+    "应用并保存": "Apply",
+    "正在测试…": "Testing…",
+    "请先填写服务端地址": "Enter the server address first",
+    "请先填写服务端地址，或点「扫描局域网」自动找": (
+        "Enter the server address first, or click Scan LAN"
+    ),
+    "没有扫描到后端：请手填跑服务端那台机器的地址。": (
+        "No backend found: type the address of the machine running the server."
+    ),
     "如 CELL_LINE_X": "e.g. CELL_LINE_X",
     "留空=按工艺表": "blank = protocol",
     "如 30.4+19.6": "e.g. 30.4+19.6",
@@ -73,6 +104,30 @@ EN: dict[str, str] = {
     "可靠度校验通过": "QC passed",
     "可靠度校验通过（有警告）": "QC passed with warnings",
     "可靠度校验未通过 · 请先复核计数": "QC failed — please re-check the counts",
+    # 密度规划
+    "密度规划": "Density planner",
+    "根据对数生长期密度范围、下次取样期望密度和间隔，推算本次建议的目标接种密度 C2。": (
+        "Estimate the target seeding density C2 from the log-phase range, "
+        "the expected density at next sampling, and the time until then."
+    ),
+    "细胞用途": "Use case",
+    "对数期密度下限（×10⁶/mL）": "Log-phase low (×10⁶/mL)",
+    "对数期密度上限（×10⁶/mL）": "Log-phase high (×10⁶/mL)",
+    "下次取样期望密度（×10⁶/mL）": "Expected density at next sampling (×10⁶/mL)",
+    "距下次取样": "Until next sampling",
+    "单位": "Unit",
+    "小时": "hours",
+    "天": "days",
+    "倍增时间 Td（小时，可选）": "Doubling time Td (h, optional)",
+    "本次实测密度（可选）": "Measured density now (optional)",
+    "目标体积 V2（可选，mL）": "Target volume V2 (optional, mL)",
+    "计算目标密度": "Calculate target density",
+    "填入传代 C2": "Fill passage C2",
+    "算法待接入": "Algorithm not connected",
+    "算法由服务端 server/density.py 提供；未接入时这里显示「算法待接入」，输入校验与接口已经可用。": (
+        "The algorithm lives in server/density.py. Until it is implemented, "
+        "this page shows “algorithm not connected”; validation and the API already work."
+    ),
     # 谱系
     "选一个批次作为根节点，向下展开后代。绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。": (
         "Pick a batch as the root and expand its descendants. "
@@ -122,6 +177,10 @@ EN: dict[str, str] = {
     "CV 警告上限": "CV warn max",
     "批次编号模板": "Batch ID template",
     "默认培养类型": "Default culture type",
+    "标签图片加载失败：点右上角胶囊，把「浏览器地址」填成局域网 IP": (
+        "Label image failed to load: open the status pill and set a LAN IP "
+        "as the browser address"
+    ),
     # 通用
     "使用解释器：": "Interpreter: ",
     "浏览器模式：": "Web mode: ",
@@ -131,8 +190,25 @@ EN: dict[str, str] = {
 PREFIX_EN: dict[str, str] = {
     "已连接": "Connected",
     "连接失败": "Connection failed",
+    # 后端连接相关
+    "正在自动探测后端": "Auto-detecting backend",
+    "已自动找到后端": "Backend found automatically: ",
+    "没有扫描到后端服务": "No backend found",
+    "正在扫描局域网": "Scanning LAN",
+    "没有发现可用后端": "No usable backend found",
+    "地址格式不对": "Invalid address",
+    "地址已切换，但连不上": "Address applied, but cannot connect",
+    "连接成功": "Connected",
+    "正在测试": "Testing",
+    "连不上": "Cannot reach",
+    "可用：": "Available: ",
+    "发现 ": "Found ",
     "已计算，尚未写入记录": "Calculated (not recorded yet)",
     "已记录，批次": "Recorded, batch",
+    "已记录：批次": "Recorded: batch",
+    "正在生成标签": "Generating label",
+    "生成失败：": "Failed: ",
+    "计算失败：": "Failed: ",
     "未写入记录": "Not recorded",
     "下一个编号": "Next ID",
     "已展开": "Rendered",
@@ -152,6 +228,16 @@ PREFIX_EN: dict[str, str] = {
     "未通过": "Failed",
     "通过": "Passed",
     "该次传代": "This passage",
+    # 密度规划
+    "算法待接入：": "Algorithm not connected: ",
+    "已算出建议目标密度": "Target density calculated; fill it into the passage form",
+    "已把目标密度": "Filled target density",
+    "计算失败": "Calculation failed",
+    "还没有可用的目标密度": "No target density yet",
+    "对数期密度上限必须大于下限": "Log-phase high must be greater than low",
+    "请填写": "Please fill in ",
+    "必须是数字": " must be a number",
+    "必须大于 0": " must be greater than 0",
 }
 
 

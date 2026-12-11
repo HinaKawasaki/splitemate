@@ -21,6 +21,7 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 - **设备参数与工艺参数分离**：打印机 DPI／标签尺寸／字体在 `config.toml`，工艺在 `/settings` 页面
 - **标签自动适配**：批次号过长时自动缩小字号，不会被裁掉
 - **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE 同一套结构（目前只有传代在用）
+- **细胞用途 → 目标密度**：按「对数期范围 / 期望密度 / 间隔」规划 C2；页面与接口已就绪，算法待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明 [docs/density-module.md](docs/density-module.md)）
 
 ## 快速开始
 
@@ -51,6 +52,18 @@ GitHub Releases 下载，国内网络可能只有十几 KB/s。如果下载太�
 
 没有图形界面时客户端会自动切到浏览器模式，默认 `http://127.0.0.1:8550`。
 
+### 部署到长期开着的机器（systemd）
+
+`run_server.sh` / `run_client_web.sh` 适合临时跑；要开机自启、崩了自动拉起，
+用项目自带的 systemd 用户服务模板，不需要 root：
+
+```bash
+deploy/install.sh --api-url http://192.168.1.10:8010   # 手机能访问的后端地址
+```
+
+会装成 `splitemate@api`（8010）和 `splitemate@web`（8550）两个实例，
+日志进 journald。细节、运维命令和排障见 [deploy/README.md](deploy/README.md)。
+
 ## 遇到问题
 
 先看 [docs/使用注意事项.md](docs/使用注意事项.md)：端口占用、手机连不上、
@@ -78,6 +91,24 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 
 会打印 `手机浏览器打开：http://192.168.x.x:8550`。手机连同一个 WiFi 直接访问，
 在浏览器菜单里选「添加到主屏幕」，用起来和 App 差不多。
+
+界面会跟着窗口宽度走：窄屏（手机）把左侧栏折成顶部一行按钮，「结果」和「标签预览」
+上下堆叠、输入框收缩到屏宽；谱系图比屏幕宽时可以左右滑动。横竖屏切换或拉宽窗口
+会自动重排，不用刷新。
+
+### 找不到后端？自己指定
+
+网页版的 Python 跑在服务端，所以「连哪个后端」是服务端视角决定的；多网卡机器、
+反向代理、换端口都可能让自动探测失效。这时**顶栏的胶囊会变红**
+（`● 后端未连接 · 点击设置`），内容区顶部也会出现一条红色横条，点它们打开
+「后端连接」对话框，可以：
+
+- 手填服务端地址（裸 IP 会自动补成 `http://<ip>:8010`）
+- **扫描局域网**，从探测到的后端里点「用这个」直接切换
+- 单独填「浏览器地址」（手机访问时标签图片要用局域网 IP）
+- 地址按浏览器会话记住，也可以直接带参数打开：`?api=http://192.168.1.5:8010`
+
+细节见 [docs/使用注意事项.md](docs/使用注意事项.md#提示后端未连接--扫描不到后端)。
 
 > 网页版没有身份验证，只适合可信的内网环境。
 
@@ -108,6 +139,7 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 | GET | `/api/batches`、`/api/batches/<id>` | 批次列表／详情（含谱系与动作流水） |
 | POST | `/api/passage/calc` | 只计算，不写库 |
 | POST | `/api/passage` | 计算 + 记录 + 生成标签 |
+| POST | `/api/density/plan` | 细胞用途 → 目标密度（算法未接入时返回 501） |
 | GET | `/api/label/<name>` | 标签 BMP（`?download=1` 走附件） |
 | GET | `/api/preview/<name>` | 标签 PNG（界面预览用） |
 | GET/POST | `/settings` | 工艺设置页（手机可用） |
@@ -128,6 +160,7 @@ server/          Flask 服务 + 计算 + SQLite
 client/          Flet 客户端
 tests/           测试（一键跑）
 docs/            设计与说明
+deploy/          systemd 模板与安装脚本（长期运行用）
 run_server.sh    启动服务端
 run_client.sh    启动客户端
 ```

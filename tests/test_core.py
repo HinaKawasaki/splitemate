@@ -18,6 +18,7 @@ from common import Reporter, bootstrap, temp_dir  # noqa: E402
 
 bootstrap()
 
+import density  # noqa: E402
 import functions  # noqa: E402
 import manage_database as db_module  # noqa: E402
 import settings  # noqa: E402
@@ -232,6 +233,78 @@ def main() -> int:
             report.check("无 seq 模板重复时报错", False, "竟然没报错")
         except ValueError as exc:
             report.check("无 seq 模板重复时报错", "不含 {seq}" in str(exc), str(exc))
+
+        # 细胞用途 → 目标密度：输入归一化 + 算法桩
+        plan_input = {
+            "cell_line": "HEK293",
+            "use_case": "转染",
+            "log_phase_low": 0.3,
+            "log_phase_high": 3.0,
+            "expected_density": 2.5,
+            "interval_days": 3,
+            "current_density": 3.5,
+            "target_volume_ml": 50,
+        }
+        normalized = density.normalize_inputs(plan_input)
+        report.check(
+            "密度输入天转小时",
+            normalized["hours_until_sampling"] == 72,
+            str(normalized["hours_until_sampling"]),
+        )
+        report.check(
+            "密度输入保留单位",
+            normalized["unit"] == "×10⁶ cells/mL",
+            str(normalized["unit"]),
+        )
+        for bad_input, label in (
+            ({**plan_input, "log_phase_low": 3.0, "log_phase_high": 1.0}, "密度上下限倒序被拒"),
+            ({**plan_input, "interval_days": None, "hours_until_sampling": None}, "缺取样间隔被拒"),
+            ({**plan_input, "expected_density": "abc"}, "非数字密度被拒"),
+        ):
+            try:
+                density.normalize_inputs(bad_input)
+                report.check(label, False, "竟然通过了")
+            except ValueError:
+                report.check(label, True)
+
+        try:
+            density.plan(plan_input)
+            report.check("密度算法桩抛 NotImplementedError", False, "竟然没抛")
+        except NotImplementedError:
+            report.check("密度算法桩抛 NotImplementedError", True)
+
+        # 算法接入后：结果合并、输入回显、告警拼接
+        original_compute = density.compute_target_density
+        try:
+            density.compute_target_density = lambda inputs: {
+                "target_density": 0.39,
+                "fold": 6.35,
+                "warnings": ["算法自己的提醒"],
+            }
+            planned = density.plan(plan_input)
+            report.check(
+                "算法结果被合并",
+                planned["target_density"] == 0.39 and planned["fold"] == 6.35,
+                str(planned.get("target_density")),
+            )
+            report.check(
+                "算法告警被拼接",
+                "算法自己的提醒" in (planned.get("warnings") or []),
+                str(planned.get("warnings")),
+            )
+            report.check(
+                "结果回显归一化输入",
+                planned["inputs"]["hours_until_sampling"] == 72,
+                str(planned["inputs"].get("hours_until_sampling")),
+            )
+        finally:
+            density.compute_target_density = original_compute
+
+        try:
+            density.merge_result(normalized, {"target_density": 0})
+            report.check("算法返回 0 密度被拒", False, "竟然通过了")
+        except ValueError:
+            report.check("算法返回 0 密度被拒", True)
 
         # 旧表非空时必须拒绝迁移
         legacy_path = workdir / "legacy.db"

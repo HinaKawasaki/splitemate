@@ -9,6 +9,7 @@
   GET  /api/batches/<batch_id>  单个批次详情 + 谱系 + 动作流水
   POST /api/passage/calc        只计算：可靠度判定 + 平均密度 + 配方（不写库、不生成标签）
   POST /api/passage             计算 + 记录 + 生成标签（一个事务）
+  POST /api/density/plan        细胞用途 → 目标密度（只算不写；算法未接入时 501）
   GET  /api/label/<filename>    标签图片（?download=1 强制下载）
 
 约定：
@@ -30,6 +31,7 @@ import io
 
 import PIL.Image as Image
 
+import density
 import functions
 import manage_database as db_module
 import settings as settings_module
@@ -425,6 +427,39 @@ def get_tree(batch_id: str):
         raise ValueError("depth 必须是整数") from None
     tree = get_db().get_tree(batch_id, max_depth=max(1, min(depth, 50)))
     return jsonify({"ok": True, **tree})
+
+
+# --------------------------------------------------------------------------
+# 细胞用途 → 目标密度
+# --------------------------------------------------------------------------
+
+@app.post("/api/density/plan")
+@api_route
+def density_plan():
+    """只算不写：把「对数期范围 / 期望密度 / 间隔」交给算法，返回建议 C2。
+
+    算法未接入时返回 **501**（而不是 500），并带上归一化后的输入，
+    客户端据此显示「算法待接入」，不会误以为是自己填错了。
+    """
+    payload = _payload()
+    inputs = density.normalize_inputs(payload)
+    try:
+        result = density.compute_target_density(dict(inputs))
+    except NotImplementedError as exc:
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "algorithm_ready": False,
+                    "error": str(exc),
+                    "inputs": density.public_inputs(inputs),
+                    "warnings": inputs.get("warnings") or [],
+                }
+            ),
+            501,
+        )
+    merged = density.merge_result(inputs, result)
+    return jsonify({"ok": True, "algorithm_ready": True, **merged})
 
 
 # --------------------------------------------------------------------------

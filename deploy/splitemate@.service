@@ -1,0 +1,41 @@
+# SplitMate 的 systemd 模板单元（用户级，不需要 root）。
+#
+# 实例名 %i 就是角色：
+#   splitemate@api   → server/app.py    （Flask 接口，默认 :8010）
+#   splitemate@web   → client/main.py   （Flet 网页版，默认 :8550）
+#
+# 这是模板，不能直接拷进 systemd 目录：deploy/install.sh 会把下面的占位符
+# 换成真实路径，再装成 ~/.config/systemd/user/splitemate@.service。
+# 每个实例的环境变量放在环境目录的 %i.env（install.sh 生成，已存在则不覆盖）。
+#
+# 装好后：
+#   systemctl --user status  splitemate@api splitemate@web
+#   journalctl --user -u splitemate@web -f
+#
+# 用户级单元必须有 `loginctl enable-linger <用户>`，否则退出登录后服务会被停掉、
+# 开机也不会自启；install.sh 会顺手打开。没有 network-online.target 之类的依赖：
+# 两个进程都只绑本机端口，开机顺序靠 splitemate@web 的 drop-in 等 api 起来。
+
+[Unit]
+Description=SplitMate %i
+Documentation=file://__APP_DIR__/deploy/README.md
+# 崩了自动拉起，但一分钟内最多 10 次，避免真坏了还刷爆日志
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=__APP_DIR__
+EnvironmentFile=__ENV_DIR__/%i.env
+ExecStart=__APP_DIR__/deploy/launch.sh %i
+Restart=always
+RestartSec=3
+# 退出时给 Flet / Flask 一点收尾时间（关 websocket、把库落完）
+TimeoutStopSec=10
+NoNewPrivileges=yes
+# 日志进 journald；PYTHONUNBUFFERED=1 在 env 文件里，别让输出攒在缓冲区
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

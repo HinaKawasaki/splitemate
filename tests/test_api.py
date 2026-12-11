@@ -58,6 +58,41 @@ def main() -> int:
     response = post("/api/config", {"items": {"qc.rd.normal": 0.9, "qc.rd.warn": 0.2}})
     report.check("阈值倒序被拒", response.status_code == 400, f"{response.status_code}")
 
+    # 4.5 细胞用途 → 目标密度：算法未接入时必须是 501，而不是 500
+    density_payload = {
+        "cell_line": "HEK293",
+        "use_case": "转染",
+        "log_phase_low": 0.3,
+        "log_phase_high": 3.0,
+        "expected_density": 2.5,
+        "interval_days": 3,
+        "current_density": 3.5,
+        "target_volume_ml": 50,
+    }
+    response = post("/api/density/plan", density_payload)
+    density_data = response.json()
+    report.check("密度规划 501", response.status_code == 501, response.text[:160])
+    report.check(
+        "密度规划标记算法未接入",
+        density_data.get("algorithm_ready") is False,
+        str(density_data.get("algorithm_ready")),
+    )
+    report.check(
+        "密度规划回显归一化间隔",
+        (density_data.get("inputs") or {}).get("hours_until_sampling") == 72,
+        str((density_data.get("inputs") or {}).get("hours_until_sampling")),
+    )
+    response = post(
+        "/api/density/plan",
+        {**density_payload, "log_phase_low": 3.0, "log_phase_high": 1.0},
+    )
+    report.check("密度规划倒序范围 400", response.status_code == 400, str(response.status_code))
+    response = post(
+        "/api/density/plan",
+        {"log_phase_low": 0.3, "log_phase_high": 3.0, "expected_density": 2.5},
+    )
+    report.check("密度规划缺间隔 400", response.status_code == 400, str(response.status_code))
+
     # 5. 只计算
     response = post(
         "/api/passage/calc",
