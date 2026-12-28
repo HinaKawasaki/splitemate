@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <base href="/">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="Flet application.">
+
+  <!-- Lays the loading screen out at the device width until the Flutter engine
+       starts and replaces this tag with its own. Without it a mobile browser
+       lays the page out at a 980px viewport, and a reload that keeps the
+       engine's 1.0 scale shows the logo off-center. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Flet">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png" />
+
+  <title>Flet</title>
+  <link rel="manifest" href="manifest.json">
+
+  <script>
+    // Reload when WebKit restores the page from the back/forward cache instead
+    // of resuming it. WebKit restores a Flutter app with its frame scheduling
+    // broken: pointer events, the websocket, and patch application all keep
+    // working, but scheduled frames never render, so the app silently freezes
+    // at its last painted state. A restore can paint one synchronous catch-up
+    // frame, so even re-registering with the server is not enough - the very
+    // next update wedges again. Only a fresh engine recovers reliably.
+    //
+    // For a hosted app the Flet session lives on the server and survives the
+    // reload, so state is preserved. Gated to WebKit (every browser on iOS,
+    // Safari on macOS) because other engines restore correctly - and for a
+    // published Pyodide app, where state lives in the page, an unnecessary
+    // reload would destroy it.
+    window.addEventListener('pageshow', (event) => {
+      if (event.persisted &&
+        navigator.vendor && navigator.vendor.startsWith('Apple')) {
+        window.location.reload();
+      }
+    });
+  </script>
+
+  <script>
+    // SplitMate 自己加的看门狗（上面那段是 Flet 1.1.4 的模板，本文件是它的覆盖版）。
+    //
+    // 用户反馈：手机上偶尔点按钮没反应，刷新一下又能看到结果——而服务端那边
+    // 请求都收到了、数据也写进去了。这正是上面注释描述的那种「帧调度卡死」：
+    // 事件和补丁照走，画面不再刷新。Flet 只在 WebKit 的 bfcache 恢复时 reload，
+    // 手机锁屏/切后台再回来并不一定走 bfcache，所以这里补一条兜底：
+    // 页面可见却没有新帧时自动 reload 一次。会话 id 在 sessionStorage 里、状态在
+    // 服务端，reload 只是重画，和用户手动刷新等价，不会丢数据。
+    //
+    // 只在真的「有画面却不出帧」时才触发：
+    //   * 隐藏时（document.hidden）不检查，锁屏/切后台不会误伤；
+    //   * 首次加载等 Flutter 引擎起来（flt-glass-pane 出现）之后才开始计时；
+    //   * 15 秒内只自动刷新一次，避免极端情况下反复转圈。
+    (function () {
+      var KEY = '__sm_frame_watch';
+      var lastFrame = 0;
+      var started = false;
+      var hiddenAt = 0;
+      // 触屏设备才做「持续看帧」：桌面浏览器窗口被挡住时 rAF 也可能停，
+      // 那种情况不该把自己刷掉（反正没有用户在看）。
+      var touch = (navigator.maxTouchPoints || 0) > 0 ||
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
+      function loadGuard() {
+        try { return JSON.parse(sessionStorage.getItem(KEY) || '{}'); } catch (e) { return {}; }
+      }
+      function reload(reason) {
+        var g = loadGuard();
+        var now = Date.now();
+        if (now - (g.at || 0) < 15000) return;
+        g.at = now;
+        g.reason = reason;
+        g.count = (g.count || 0) + 1;
+        try { sessionStorage.setItem(KEY, JSON.stringify(g)); } catch (e) {}
+        if (window.console && console.warn) {
+          console.warn('[splitmate] UI frame stall (' + reason + '), reloading to recover');
+        }
+        window.location.reload();
+      }
+      function tick() {
+        lastFrame = Date.now();
+        window.requestAnimationFrame(tick);
+      }
+      function start() {
+        if (started || !document.querySelector('flt-glass-pane')) return;
+        started = true;
+        lastFrame = Date.now();
+        window.requestAnimationFrame(tick);
+      }
+      // 首屏加载要好几秒，那会儿没有帧，不能算卡死
+      var boot = setInterval(start, 500);
+
+      // 持续看帧（只对触屏）：可见却 4 秒没出一帧 → 引擎卡住了
+      setInterval(function () {
+        if (!started || document.hidden || !touch) return;
+        if (Date.now() - lastFrame > 4000) reload('stalled');
+      }, 2000);
+
+      // 从后台回来：给引擎 1.5 秒恢复；还是不出帧就重载
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) {
+          hiddenAt = Date.now();
+          return;
+        }
+        var hiddenFor = hiddenAt ? Date.now() - hiddenAt : 0;
+        hiddenAt = 0;
+        if (!started) return;
+        if (hiddenFor < 5000) {
+          lastFrame = Date.now();
+          return;
+        }
+        setTimeout(function () {
+          if (document.hidden) return;
+          if (Date.now() - lastFrame > 2000) reload('resume');
+        }, 1500);
+      });
+    })();
+  </script>
+
+  <script>
+    var flet = {
+      pyodide: false,
+      multiView: false,
+      noCdn: false,
+      webSocketEndpoint: "/ws",
+      entrypointBaseUrl: "/",
+      assetBase: "/",
+      routeUrlStrategy: "path",
+      // Left unset so Flutter resolves CanvasKit and the Noto fallback fonts
+      // from their CDNs. `patch_index.py` fills both in with local paths when
+      // building with `--no-cdn`, and a host serving its own copy of the
+      // runtime can assign them without also claiming a no-CDN build.
+      canvasKitBaseUrl: null,
+      // Default fallback only — `patch_index.py` overrides this with the
+      // resolved per-build URL (CDN or local) at deploy time. The `.mjs`
+      // suffix is required because python-worker.js is a module worker
+      // that loads the runtime via dynamic `import()`. See client/web/python.js.
+      pyodideUrl: "/pyodide/pyodide.mjs",
+      webRenderer: "auto",
+      fontFallbackBaseUrl: null,
+      appPackageUrl: "app.tar.gz"
+    }
+
+    flet.flutterAppLoaded = new Promise((resolve) => {
+      flet.flutterAppResolve = resolve;
+    });
+
+    flet.flutterAppLoaded.then((flutterApp) => {
+      console.log("Flutter app loaded");
+    });
+  </script>
+
+  <!-- fletAppConfig -->
+
+  <script src="python.js"></script>
+</head>
+
+<body>
+  <div id="loading" role="status" aria-label="Loading">
+    <style>
+      #loading {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #ffffff;
+      }
+
+      #loading img {
+        width: 200px;
+        max-width: 50vw;
+        max-height: 50vh;
+        object-fit: contain;
+      }
+
+      @media (prefers-color-scheme: dark) {
+        #loading {
+          background: #121212;
+        }
+      }
+    </style>
+    <img src="icons/loading-animation.png" alt="" />
+  </div>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

@@ -43,12 +43,13 @@ TEMPLATE = Template(
 </style>
 </head>
 <body>
-<h1>工艺设置</h1>
+  <h1>工艺设置</h1>
 <p class="hint">
   这里改的是<b>工艺参数</b>，会影响之后的传代配方计算。
   打印机 DPI、标签尺寸、字体属于设备参数，需改服务器上的 <code>config.toml</code>。
 </p>
 $banner
+$preview
 
 <form method="post" action="/settings">
   <fieldset>
@@ -67,6 +68,7 @@ $weekday_fields
       <label>RD 警告上限<input name="qc.rd.warn" inputmode="decimal" value="$rd_warn"></label>
       <label>CV 正常上限<input name="qc.cv.normal" inputmode="decimal" value="$cv_normal"></label>
       <label>CV 警告上限<input name="qc.cv.warn" inputmode="decimal" value="$cv_warn"></label>
+      <label>统计复核 CI 半宽上限<input name="qc.ci.halfwidth" inputmode="decimal" value="$ci_halfwidth"></label>
     </div>
   </fieldset>
 
@@ -83,6 +85,26 @@ $weekday_fields
     <label>默认培养类型（填进 {type}）
       <input name="batch.default_type" value="$batch_default_type">
     </label>
+  </fieldset>
+
+  <fieldset>
+    <legend>转染 DNA/PEI 默认参数</legend>
+    <p class="hint">
+      这些值用于预填「转染用量」计算器，计算时仍可临时修改；不会自动写入转染记录。
+      PEI:DNA 是质量比（PEI µg / DNA µg），例如 2 表示 1:2。
+    </p>
+    <div class="grid">
+      <label>容器/板型<input name="transfection.vessel_label" value="$tx_vessel_label"></label>
+      <label>每孔 DNA（µg）$tx_dna_ug</label>
+      <label>DNA 母液（µg/µL）$tx_dna_stock</label>
+      <label>PEI 母液（mg/mL）$tx_pei_stock</label>
+      <label>PEI:DNA 质量比$tx_pei_ratio</label>
+      <label>每孔复合物体积（mL）$tx_complex_volume</label>
+      <label>损耗余量（%）$tx_overage</label>
+    </div>
+    <p class="hint">
+      复合物体积是每孔 DNA 与 PEI 稀释液的总体积，已包含 DNA/PEI 本身体积。
+    </p>
   </fieldset>
 
   <fieldset>
@@ -120,6 +142,7 @@ def render(
     recent: list[dict],
     on_date: str,
     operator: str = "",
+    preview: dict | None = None,
     message: str | None = None,
     error: str | None = None,
 ) -> str:
@@ -152,16 +175,52 @@ def render(
     elif error:
         banner = f'<div class="banner err">{escape(error)}</div>'
 
+    preview = preview or {}
+    preview_text = escape(str(preview.get("text") or "暂无预览"))
+    preview_html = (
+        "<fieldset>"
+        "<legend>生效预览</legend>"
+        f'<p class="hint">{preview_text}</p>'
+        "</fieldset>"
+    )
+
     return TEMPLATE.safe_substitute(
         banner=banner,
+        preview=preview_html,
         weekday_fields=weekday_fields,
         c2_default=escape(str(config.get("seeding.c2.default", ""))),
         rd_normal=escape(str(config.get("qc.rd.normal", ""))),
         rd_warn=escape(str(config.get("qc.rd.warn", ""))),
         cv_normal=escape(str(config.get("qc.cv.normal", ""))),
         cv_warn=escape(str(config.get("qc.cv.warn", ""))),
+        ci_halfwidth=escape(str(config.get("qc.ci.halfwidth", "0.15"))),
         batch_template=escape(str(config.get("batch.id_template", ""))),
         batch_default_type=escape(str(config.get("batch.default_type", ""))),
+        tx_vessel_label=escape(str(config.get("transfection.vessel_label", ""))),
+        tx_dna_ug=_input(
+            "transfection.dna_ug_per_vessel",
+            config.get("transfection.dna_ug_per_vessel", ""),
+        ),
+        tx_dna_stock=_input(
+            "transfection.dna_stock_ug_per_ul",
+            config.get("transfection.dna_stock_ug_per_ul", ""),
+        ),
+        tx_pei_stock=_input(
+            "transfection.pei_stock_mg_per_ml",
+            config.get("transfection.pei_stock_mg_per_ml", ""),
+        ),
+        tx_pei_ratio=_input(
+            "transfection.pei_dna_mass_ratio",
+            config.get("transfection.pei_dna_mass_ratio", ""),
+        ),
+        tx_complex_volume=_input(
+            "transfection.complex_volume_ml",
+            config.get("transfection.complex_volume_ml", ""),
+        ),
+        tx_overage=_input(
+            "transfection.overage_percent",
+            config.get("transfection.overage_percent", ""),
+        ),
         on_date=escape(on_date),
         operator=escape(operator),
         recent_table=recent_table,

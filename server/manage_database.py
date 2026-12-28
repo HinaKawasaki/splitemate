@@ -26,10 +26,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import settings as _settings
+import transfection
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DDL = """
 CREATE TABLE IF NOT EXISTS batch(
@@ -87,9 +88,63 @@ CREATE TABLE IF NOT EXISTS process_config(
     PRIMARY KEY(key, effective_from)
 );
 
+-- 一次传代分出的多瓶：每个输出批次一行，保存它自己的配方与标签
+CREATE TABLE IF NOT EXISTS passage_bottle(
+    bottle_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id          INTEGER NOT NULL,
+    batch_id           TEXT NOT NULL,
+    condition          TEXT DEFAULT '',
+    c2                 REAL,
+    v2                 REAL,
+    v1                 REAL,
+    medium_volume      REAL,
+    mix_type           TEXT DEFAULT '',
+    additive           TEXT DEFAULT '',
+    culture_type       TEXT DEFAULT '',
+    label_path         TEXT,
+    label_fields_json  TEXT DEFAULT '{}',
+    note               TEXT DEFAULT '',
+    created_at         TEXT NOT NULL
+);
+
+-- 生长实验：多瓶、多时间点的观测
+CREATE TABLE IF NOT EXISTS growth_experiment(
+    experiment_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name          TEXT NOT NULL,
+    cell_line     TEXT NOT NULL,
+    started_at    TEXT NOT NULL,
+    planned_days  INTEGER,
+    status        TEXT NOT NULL DEFAULT 'ACTIVE',
+    note          TEXT DEFAULT '',
+    created_at    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS growth_arm(
+    arm_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    experiment_id INTEGER NOT NULL,
+    batch_id      TEXT NOT NULL,
+    condition     TEXT NOT NULL DEFAULT '',
+    note          TEXT DEFAULT '',
+    created_at    TEXT NOT NULL,
+    UNIQUE(experiment_id, batch_id)
+);
+
+CREATE TABLE IF NOT EXISTS growth_measurement(
+    measurement_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    experiment_id  INTEGER NOT NULL,
+    arm_id         INTEGER NOT NULL,
+    action_id      INTEGER NOT NULL,
+    measured_at    TEXT NOT NULL,
+    note           TEXT DEFAULT '',
+    created_at     TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_action_date ON action(action_date);
 CREATE INDEX IF NOT EXISTS idx_action_batch_batch ON action_batch(batch_id);
 CREATE INDEX IF NOT EXISTS idx_count_batch ON count_record(batch_id);
+CREATE INDEX IF NOT EXISTS idx_passage_bottle_batch ON passage_bottle(batch_id);
+CREATE INDEX IF NOT EXISTS idx_growth_arm_experiment ON growth_arm(experiment_id);
+CREATE INDEX IF NOT EXISTS idx_growth_measurement_experiment ON growth_measurement(experiment_id);
 """
 
 LEGACY_TABLES = ("cells_details", "match_details", "experiments_details", "cell_status")
@@ -102,8 +157,10 @@ DEFAULT_PROCESS_CONFIG = {
     "qc.rd.warn": "0.25",
     "qc.cv.normal": "0.15",
     "qc.cv.warn": "0.25",
+    "qc.ci.halfwidth": "0.15",
     "batch.id_template": "{type}{cell_line}-P{passage}-{date}-{seq:02d}",
     "batch.default_type": "",
+    **transfection.TRANSFECTION_CONFIG_DEFAULTS,
 }
 
 ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "COUNT", "MEDIA_CHANGE", "QC")
@@ -111,6 +168,7 @@ ACTION_TYPES = ("SPLIT", "MERGE", "TRANSFER", "TRANSFECT", "FREEZE", "THAW", "CO
 # 批次状态。注意区分「已用尽」（正常传代后丢弃）与「已遗弃」「污染」「死亡」，
 # 它们在排查事故时的含义完全不同，不要混成一个 DEAD。
 BATCH_STATUSES = ("ACTIVE", "CONSUMED", "DISCARDED", "CONTAMINATED", "DEAD", "FROZEN")
+GROWTH_STATUSES = ("ACTIVE", "COMPLETED", "ABORTED")
 
 # 批次编号模板可用的占位符。只允许这一组，避免用户塞进奇奇怪怪的表达式。
 BATCH_ID_FIELDS = (
@@ -455,11 +513,14 @@ class Database:
         template: str | None = None,
         culture_type: str = "",
         operator: str = "",
+        reserved: set[str] | None = None,
     ) -> str:
         """按模板生成唯一批次号，冲突时 seq 递增。"""
         day = _to_date(on_date)
         template = template or self.get_batch_template(operator, day)
         fields = validate_batch_template(template)
+        if reserved is None:
+            reserved = set()
 
         if "seq" not in fields:
             # 没有序号就一定重复，早点说清楚，别让用户等到第二次传代才炸
@@ -471,7 +532,7 @@ class Database:
                 culture_type=culture_type,
                 operator=operator,
             )
-            if self.batch_exists(candidate):
+            if self.batch_exists(candidate) or candidate in reserved:
                 raise ValueError(
                     f"模板 {template} 不含 {{seq}}，同一组合只能生成一个编号，"
                     "而它已被占用；请在模板里加上 {seq:02d}"
@@ -488,7 +549,7 @@ class Database:
                 culture_type=culture_type,
                 operator=operator,
             )
-            if not self.batch_exists(candidate):
+            if not self.batch_exists(candidate) and candidate not in reserved:
                 return candidate
         raise ValueError(f"批次号生成失败：模板 {template} 已用尽 seq 1..999")
 
@@ -614,12 +675,33 @@ class Database:
                 " ORDER BY cr.count_id DESC",
                 (batch_id,),
             ).fetchall()
-        records = []
-        for row in rows:
-            item = dict(row)
-            item["raw_counts"] = json.loads(item.pop("raw_counts_json") or "[]")
-            item["label_fields"] = json.loads(item.pop("label_fields_json") or "{}")
-            records.append(item)
+            records = []
+            for row in rows:
+                item = dict(row)
+                item["raw_counts"] = json.loads(item.pop("raw_counts_json") or "[]")
+                item["label_fields"] = json.loads(item.pop("label_fields_json") or "{}")
+                bottle_row = conn.execute(
+                    "SELECT * FROM passage_bottle "
+                    "WHERE action_id = ? AND batch_id = ? "
+                    "ORDER BY bottle_id DESC LIMIT 1",
+                    (item.get("action_id"), batch_id),
+                ).fetchone()
+                if bottle_row:
+                    bottle = dict(bottle_row)
+                    bottle["label_fields"] = json.loads(
+                        bottle.pop("label_fields_json") or "{}"
+                    )
+                    item["bottle"] = bottle
+                    for key in ("c2", "v2", "v1", "medium_volume", "label_path"):
+                        if item.get(key) is None:
+                            item[key] = bottle.get(key)
+                    item["mix_type"] = bottle.get("mix_type") or ""
+                    item["additive"] = bottle.get("additive") or ""
+                    item["culture_type"] = bottle.get("culture_type") or ""
+                    item["condition"] = bottle.get("condition") or ""
+                    if not item.get("label_fields"):
+                        item["label_fields"] = bottle.get("label_fields") or {}
+                records.append(item)
         return records
 
     # ---------- 批次状态 ----------
@@ -819,6 +901,348 @@ class Database:
                 ),
             )
         return action_id
+
+    def record_passage_multi(
+        self,
+        *,
+        parent_batch_id: str | None,
+        close_parent: bool = False,
+        counts,
+        metrics: dict,
+        verdict: str,
+        details: str = "",
+        outputs: list[dict],
+        params: dict | None = None,
+        action_date=None,
+        operator: str = "",
+        note: str = "",
+    ) -> int:
+        """一次 SPLIT 动作产生 N 个输出批次（一次传多瓶）。
+
+        每个输出批次的配方/标签写入 passage_bottle；父批次计数只写一条
+        count_record。所有写入在同一个事务里。
+        """
+        if not outputs:
+            raise ValueError("多瓶传代至少需要一个输出瓶")
+        day = _to_date(action_date).isoformat()
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO action(type, action_date, operator, note, params_json, created_at) "
+                "VALUES ('SPLIT', ?, ?, ?, ?, ?)",
+                (
+                    day,
+                    operator,
+                    note,
+                    json.dumps(params or {}, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+            action_id = cursor.lastrowid
+            if parent_batch_id:
+                conn.execute(
+                    "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                    "VALUES (?, ?, 'INPUT')",
+                    (action_id, parent_batch_id),
+                )
+            for output in outputs:
+                conn.execute(
+                    "INSERT INTO batch(batch_id, cell_line, passage, status, note, created_at) "
+                    "VALUES (?, ?, ?, 'ACTIVE', ?, ?)",
+                    (
+                        output["batch_id"],
+                        output["cell_line"],
+                        output["passage"],
+                        output.get("note", ""),
+                        _now(),
+                    ),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                    "VALUES (?, ?, 'OUTPUT')",
+                    (action_id, output["batch_id"]),
+                )
+                conn.execute(
+                    "INSERT INTO passage_bottle("
+                    " action_id, batch_id, condition, c2, v2, v1, medium_volume,"
+                    " mix_type, additive, culture_type, label_path, label_fields_json,"
+                    " note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        action_id,
+                        output["batch_id"],
+                        output.get("condition", ""),
+                        output.get("c2"),
+                        output.get("v2"),
+                        output.get("v1"),
+                        output.get("medium_volume"),
+                        output.get("mix_type", ""),
+                        output.get("additive", ""),
+                        output.get("culture_type", ""),
+                        output.get("label_path"),
+                        json.dumps(output.get("label_fields") or {}, ensure_ascii=False),
+                        output.get("note", ""),
+                        _now(),
+                    ),
+                )
+            if close_parent and parent_batch_id:
+                conn.execute(
+                    "UPDATE batch SET status = 'CONSUMED' WHERE batch_id = ?",
+                    (parent_batch_id,),
+                )
+            conn.execute(
+                "INSERT INTO count_record("
+                " action_id, batch_id, raw_counts_json, avg_density, rd, cv, range_value,"
+                " verdict, check_details, label_fields_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    action_id,
+                    parent_batch_id,
+                    json.dumps(list(counts)),
+                    metrics.get("avg", 0.0),
+                    metrics.get("rd"),
+                    metrics.get("cv"),
+                    metrics.get("range"),
+                    verdict,
+                    details,
+                    "{}",
+                    _now(),
+                ),
+            )
+        return action_id
+
+    # ---------- 生长实验 ----------
+
+    def get_last_passage_bottle(self, batch_id: str) -> dict | None:
+        """某批次最近一次作为分瓶输出时的记录（取 condition 等）。"""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM passage_bottle WHERE batch_id = ? "
+                "ORDER BY bottle_id DESC LIMIT 1",
+                (batch_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["label_fields"] = json.loads(item.pop("label_fields_json") or "{}")
+        return item
+
+    def create_growth_experiment(
+        self,
+        *,
+        name: str,
+        cell_line: str,
+        started_at: str,
+        planned_days: int | None = None,
+        note: str = "",
+    ) -> int:
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO growth_experiment("
+                " name, cell_line, started_at, planned_days, status, note, created_at) "
+                "VALUES (?, ?, ?, ?, 'ACTIVE', ?, ?)",
+                (name, cell_line, started_at, planned_days, note, _now()),
+            )
+            return int(cursor.lastrowid)
+
+    def list_growth_experiments(self) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT e.*, "
+                "  (SELECT COUNT(*) FROM growth_arm a "
+                "   WHERE a.experiment_id = e.experiment_id) AS arm_count, "
+                "  (SELECT COUNT(*) FROM growth_measurement m "
+                "   WHERE m.experiment_id = e.experiment_id) AS measurement_count, "
+                "  (SELECT MAX(m.measured_at) FROM growth_measurement m "
+                "   WHERE m.experiment_id = e.experiment_id) AS last_measured_at "
+                "FROM growth_experiment e ORDER BY e.experiment_id DESC"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_growth_experiment(self, experiment_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT e.*, "
+                "  (SELECT COUNT(*) FROM growth_arm a "
+                "   WHERE a.experiment_id = e.experiment_id) AS arm_count, "
+                "  (SELECT COUNT(*) FROM growth_measurement m "
+                "   WHERE m.experiment_id = e.experiment_id) AS measurement_count, "
+                "  (SELECT MAX(m.measured_at) FROM growth_measurement m "
+                "   WHERE m.experiment_id = e.experiment_id) AS last_measured_at "
+                "FROM growth_experiment e WHERE e.experiment_id = ?",
+                (experiment_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def update_growth_experiment(
+        self,
+        experiment_id: int,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+    ) -> bool:
+        sets = []
+        params: list = []
+        if status is not None:
+            status = str(status).upper()
+            if status not in GROWTH_STATUSES:
+                raise ValueError(
+                    f"未知生长实验状态 {status}，可选：{', '.join(GROWTH_STATUSES)}"
+                )
+            sets.append("status = ?")
+            params.append(status)
+        if note is not None:
+            sets.append("note = ?")
+            params.append(str(note))
+        if not sets:
+            return False
+        params.append(int(experiment_id))
+        with self.tx() as conn:
+            cursor = conn.execute(
+                f"UPDATE growth_experiment SET {', '.join(sets)} WHERE experiment_id = ?",
+                params,
+            )
+        return cursor.rowcount > 0
+
+    def list_growth_arms(self, experiment_id: int) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT a.arm_id, a.experiment_id, a.batch_id, a.condition, a.note,"
+                "       a.created_at, b.cell_line, b.passage, b.status,"
+                "       (SELECT COUNT(*) FROM growth_measurement m "
+                "        WHERE m.arm_id = a.arm_id) AS measurement_count "
+                "FROM growth_arm a LEFT JOIN batch b ON b.batch_id = a.batch_id "
+                "WHERE a.experiment_id = ? ORDER BY a.arm_id",
+                (experiment_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_growth_arm(
+        self,
+        experiment_id: int,
+        batch_id: str,
+        condition: str = "",
+        note: str = "",
+    ) -> int:
+        condition = str(condition or "").strip()
+        if not condition:
+            previous = self.get_last_passage_bottle(batch_id)
+            if previous:
+                condition = str(previous.get("condition") or "").strip()
+        try:
+            with self.tx() as conn:
+                cursor = conn.execute(
+                    "INSERT INTO growth_arm("
+                    " experiment_id, batch_id, condition, note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (experiment_id, batch_id, condition, note, _now()),
+                )
+                return int(cursor.lastrowid)
+        except sqlite3.IntegrityError:
+            raise ValueError(f"该批次已经在实验里：{batch_id}") from None
+
+    def record_growth_measurements(
+        self,
+        *,
+        experiment_id: int,
+        measured_at: str,
+        operator: str = "",
+        note: str = "",
+        rows: list[dict],
+    ) -> list[dict]:
+        """一次提交多条瓶测量；整批在同一个事务里。"""
+        if not rows:
+            raise ValueError("没有要记录的测量")
+        action_date = str(measured_at)[:10]
+        created = []
+        with self.tx() as conn:
+            for row in rows:
+                cursor = conn.execute(
+                    "INSERT INTO action(type, action_date, operator, note, params_json, created_at) "
+                    "VALUES ('COUNT', ?, ?, ?, ?, ?)",
+                    (
+                        action_date,
+                        operator,
+                        note,
+                        json.dumps(
+                            {
+                                "growth": True,
+                                "experiment_id": experiment_id,
+                                "arm_id": row["arm_id"],
+                                "measured_at": measured_at,
+                                "growth_note": row.get("note", ""),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        _now(),
+                    ),
+                )
+                action_id = int(cursor.lastrowid)
+                conn.execute(
+                    "INSERT INTO count_record("
+                    " action_id, batch_id, raw_counts_json, avg_density, rd, cv, range_value,"
+                    " verdict, check_details, label_fields_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        action_id,
+                        row["batch_id"],
+                        json.dumps(list(row["counts"])),
+                        row["metrics"].get("avg", 0.0),
+                        row["metrics"].get("rd"),
+                        row["metrics"].get("cv"),
+                        row["metrics"].get("range"),
+                        row["verdict"],
+                        row.get("message", ""),
+                        "{}",
+                        _now(),
+                    ),
+                )
+                cursor = conn.execute(
+                    "INSERT INTO growth_measurement("
+                    " experiment_id, arm_id, action_id, measured_at, note, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (
+                        experiment_id,
+                        row["arm_id"],
+                        action_id,
+                        measured_at,
+                        row.get("note", ""),
+                        _now(),
+                    ),
+                )
+                created.append(
+                    {
+                        "measurement_id": int(cursor.lastrowid),
+                        "action_id": action_id,
+                        "arm_id": row["arm_id"],
+                        "batch_id": row["batch_id"],
+                    }
+                )
+        return created
+
+    def list_growth_measurements(self, experiment_id: int) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT m.measurement_id, m.experiment_id, m.arm_id, m.action_id,"
+                "       m.measured_at, m.note AS measurement_note, a.operator,"
+                "       a.note AS action_note, cr.batch_id, cr.raw_counts_json,"
+                "       cr.avg_density, cr.rd, cr.cv, cr.range_value, cr.verdict,"
+                "       cr.check_details, arm.condition "
+                "FROM growth_measurement m "
+                "JOIN action a ON a.action_id = m.action_id "
+                "JOIN count_record cr ON cr.action_id = m.action_id "
+                "JOIN growth_arm arm ON arm.arm_id = m.arm_id "
+                "WHERE m.experiment_id = ? "
+                "ORDER BY m.measured_at, m.measurement_id",
+                (experiment_id,),
+            ).fetchall()
+        items = []
+        for row in rows:
+            item = dict(row)
+            item["raw_counts"] = json.loads(item.pop("raw_counts_json") or "[]")
+            item["n"] = len(item["raw_counts"])
+            item["note"] = item.pop("measurement_note") or item.get("action_note") or ""
+            items.append(item)
+        return items
 
     def get_count_record(self, action_id: int) -> dict | None:
         with self.read() as conn:

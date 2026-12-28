@@ -125,6 +125,58 @@ def main() -> int:
     app.switch_view("passage")
     report.check("可返回传代视图", app.current_view == "passage", app.current_view)
 
+    # 0.5 转染 DNA/PEI 视图：预填 SOP、计算、非法输入
+    app.switch_view("transfection")
+    report.check("转染视图可切换", app.current_view == "transfection", app.current_view)
+    report.check(
+        "转染默认值已预填",
+        bool((app.tx_dna_ug_field.value or "").strip())
+        and bool((app.tx_dna_stock_field.value or "").strip())
+        and bool((app.tx_pei_stock_field.value or "").strip()),
+        f"{app.tx_dna_ug_field.value!r} / {app.tx_dna_stock_field.value!r} / "
+        f"{app.tx_pei_stock_field.value!r}",
+    )
+    app.tx_vessels_field.value = "2"
+    app.tx_cells_field.value = "2000000"
+    app.tx_dna_ug_field.value = "2"
+    app.tx_dna_stock_field.value = "1"
+    app.tx_pei_stock_field.value = "1"
+    app.tx_ratio_field.value = "2"
+    app.tx_complex_field.value = "0.2"
+    app.tx_overage_field.value = "10"
+    app.do_transfection_calc()
+    tx_body = texts(app.tx_result_column)
+    report.check("转染计算显示每孔用量", "每孔用量" in tx_body, tx_body[:160])
+    report.check(
+        "转染计算显示稀释液",
+        "稀释液" in tx_body and "194" in tx_body,
+        tx_body[:240],
+    )
+    report.check(
+        "转染计算显示建议配制",
+        "建议配制" in tx_body and "426.8" in tx_body,
+        tx_body[:320],
+    )
+    report.check(
+        "转染计算未写入记录",
+        "未写入记录" in app.status_text.value,
+        app.status_text.value,
+    )
+    app.tx_complex_field.value = "0.001"
+    app.do_transfection_calc()
+    report.check(
+        "转染非法复合物体积被拦下",
+        "计算失败" in app.status_text.value,
+        app.status_text.value,
+    )
+    report.check(
+        "转染错误显示在结果区",
+        "复合物体积太小" in texts(app.tx_result_column),
+        texts(app.tx_result_column)[:240],
+    )
+    app.switch_view("passage")
+    report.check("可从转染返回传代", app.current_view == "passage", app.current_view)
+
     # 1. 只计算
     app.counts_field.value = "2.50 2.60 2.45 2.55"
     app.volume_field.value = "50"
@@ -302,7 +354,7 @@ def main() -> int:
         app.switch_view("passage")
         report.check("可切回传代视图", app.current_view == "passage", app.current_view)
         report.check(
-            "导航高亮当前项", app.nav_buttons["passage"].disabled is True
+            "导航高亮当前项", app.nav_buttons["cellops"].disabled is True
         )
         app.set_batch_status("CONTAMINATED")
         report.check("状态标记成功", "已标记为" in app.status_text.value, app.status_text.value)
@@ -311,14 +363,29 @@ def main() -> int:
     app.open_settings()
     report.check("进入设置视图", app.current_view == "settings", app.current_view)
     report.check(
+        "设置视图显示生效预览",
+        "C2" in str(app.config_preview_text.value),
+        str(app.config_preview_text.value),
+    )
+    report.check(
         "设置已加载 C2",
         app.settings_fields["seeding.c2.default"].value != "",
         str(app.settings_fields["seeding.c2.default"].value),
+    )
+    report.check(
+        "设置已加载转染默认值",
+        app.settings_fields["transfection.dna_ug_per_vessel"].value != "",
+        str(app.settings_fields["transfection.dna_ug_per_vessel"].value),
     )
     app.settings_fields["seeding.c2.2"].value = "0.42"
     app.settings_operator_field.value = "client-tester"
     app.save_settings()
     report.check("保存成功提示", "已保存" in app.status_text.value, app.status_text.value)
+    report.check(
+        "保存后预览已刷新",
+        "C2" in str(app.config_preview_text.value),
+        str(app.config_preview_text.value),
+    )
     config_now = app.api.get_config().get("config") or {}
     report.check(
         "保存已生效", config_now.get("seeding.c2.2") == "0.42", str(config_now.get("seeding.c2.2"))
@@ -392,7 +459,8 @@ def main() -> int:
     )
     report.check(
         "窄屏提供顶部导航",
-        len(app.nav_mobile_buttons) == 3,
+        len(app.nav_mobile_buttons) == 2
+        and sorted(app.nav_mobile_buttons) == ["cellops", "tree"],
         str(sorted(app.nav_mobile_buttons)),
     )
     report.check(
@@ -592,6 +660,239 @@ def main() -> int:
         session_app._resolve_initial_base()[0] == "http://10.0.0.9:8010",
         str(session_app._resolve_initial_base()),
     )
+
+    # 6.10 数据复核：Warning 暂存 → 跨实验统计 → 统计复核记录
+    review_parent = next(
+        (batch for batch in app.api.list_batches() if batch.get("passage") is not None),
+        None,
+    )
+    report.check("有可用于待复核的父批次", review_parent is not None, str(review_parent))
+    if review_parent:
+        app.parent_dd.value = review_parent["batch_id"]
+        app.on_parent_change()
+        app.date_field.value = "2026-11-30"
+        app.volume_field.value = "50"
+        app.operator_field.value = "review-tester"
+        app.culture_type_field.value = "SUSP"
+        app.close_parent_check.value = False
+        for counts in (
+            [2.0, 3.0, 2.2, 2.8],
+            [2.05, 2.95, 2.25, 2.75],
+            [1.95, 3.05, 2.15, 2.85],
+        ):
+            app.counts_field.value = " ".join(str(value) for value in counts)
+            app.do_record()
+        report.check(
+            "Warning 被暂存待复核",
+            "暂存" in str(app.action_status.content.value),
+            str(app.action_status.content.value),
+        )
+        app.open_review()
+        report.check("数据复核视图可进入", app.current_view == "review", app.current_view)
+        target_session = next(
+            (
+                item
+                for item in app.review_sessions
+                if item.get("batch_id") == review_parent["batch_id"]
+                and item.get("count_date") == "2026-11-30"
+            ),
+            None,
+        )
+        report.check(
+            "待复核列表包含刚暂存的 3 次尝试",
+            target_session is not None and target_session.get("attempt_count") == 3,
+            str(target_session)[:160],
+        )
+        if target_session:
+            app.review_dd.value = target_session["session_key"]
+            app.on_review_session_change()
+            report.check(
+                "达到 3 次后统计按钮可用",
+                app.review_analyze_button.disabled is False,
+            )
+            app.do_review_analysis()
+            analysis_body = app.review_analysis_text.value
+            report.check(
+                "跨实验统计显示合并结论",
+                "统计复核有警告" in analysis_body and "95% CI" in analysis_body,
+                analysis_body[:160],
+            )
+            report.check(
+                "统计复核结果允许记录",
+                app.review_record_button.disabled is False,
+            )
+            before_batches = len(app.api.list_batches())
+            app.do_review_record()
+            report.check(
+                "统计复核生成记录",
+                len(app.api.list_batches()) == before_batches + 1,
+                f"{before_batches} -> {len(app.api.list_batches())}",
+            )
+            review_batch = app.state.get("last_batch")
+            report.check(
+                "复核后回到传代页并显示标签",
+                app.current_view == "passage"
+                and app.label_image.visible is True
+                and bool(review_batch),
+                f'{app.current_view} / {review_batch}',
+            )
+            report.check(
+                "状态提示为统计复核记录",
+                "统计复核" in app.status_text.value,
+                app.status_text.value,
+            )
+            if review_batch:
+                detail = app.api.get_batch(review_batch)
+                records = detail.get("records") or []
+                report.check(
+                    "正式记录 verdict 为 STATISTICAL_REVIEW",
+                    bool(records) and records[0].get("verdict") == "STATISTICAL_REVIEW",
+                    str(records[0].get("verdict")) if records else "",
+                )
+            report.check(
+                "复核成功后待复核会话被清理",
+                all(
+                    item.get("session_key") != target_session["session_key"]
+                    for item in app.api.list_pending()
+                ),
+            )
+
+    # 6.11 一级「细胞操作」与二级标签
+    report.check(
+        "一级导航是细胞操作+批次谱系",
+        sorted(app.nav_buttons) == ["cellops", "tree"],
+        str(sorted(app.nav_buttons)),
+    )
+    report.check(
+        "细胞操作下有普通传代/生长实验/密度规划/转染用量",
+        sorted(app.subview_buttons) == ["density", "growth", "passage", "transfection"],
+        str(sorted(app.subview_buttons)),
+    )
+    app.switch_view("growth")
+    report.check(
+        "生长实验二级视图可进入",
+        app.current_view == "growth" and app.nav_buttons["cellops"].disabled is True,
+        app.current_view,
+    )
+    app.switch_view("passage")
+    report.check("可回到普通传代", app.current_view == "passage", app.current_view)
+
+    # 6.12 一次传多瓶
+    multi_parent = next(
+        (batch for batch in app.api.list_batches() if batch.get("passage") is not None),
+        None,
+    )
+    report.check("有可用于多瓶传代的父批次", multi_parent is not None, str(multi_parent))
+    new_batches = []
+    if multi_parent:
+        app.parent_dd.value = multi_parent["batch_id"]
+        app.on_parent_change()
+        app.date_field.value = "2026-11-29"
+        app.counts_field.value = "2.50 2.60 2.45 2.55"
+        app.close_parent_check.value = False
+        app.multi_bottle_check.value = True
+        app.toggle_multi_bottle()
+        report.check(
+            "多瓶模式隐藏单瓶目标体积并添加一行",
+            app.volume_field.visible is False and len(app.bottle_rows) == 1,
+            f'{app.volume_field.visible} / {len(app.bottle_rows)}',
+        )
+        app.add_bottle_row()
+        rows = app.bottle_rows
+        rows[0]["condition"].value = "低血清"
+        rows[0]["volume"].value = "50"
+        rows[0]["density"].value = "0.5"
+        rows[0]["culture_type"].value = "SUSP"
+        rows[1]["condition"].value = "对照"
+        rows[1]["volume"].value = "30"
+        rows[1]["density"].value = "0.3"
+        rows[1]["culture_type"].value = "SUSP"
+        app.do_calc()
+        calc_body = texts(app.result_column)
+        report.check(
+            "多瓶计算显示两瓶配方",
+            "第 1 瓶" in calc_body and "第 2 瓶" in calc_body,
+            calc_body[:160],
+        )
+        before_ids = {item["batch_id"] for item in app.api.list_batches()}
+        app.do_record()
+        after_batches = app.api.list_batches()
+        new_batches = [item for item in after_batches if item["batch_id"] not in before_ids]
+        report.check(
+            "多瓶传代生成两个新批次与两个标签行",
+            len(new_batches) == 2
+            and len(app.output_label_rows.controls) == 2
+            and "共 2 瓶" in texts(app.result_column),
+            f'{len(new_batches)} / {len(app.output_label_rows.controls)} / '
+            f'{app.status_text.value} / {app.action_status.content.value}',
+        )
+        app.multi_bottle_check.value = False
+        app.toggle_multi_bottle()
+        report.check(
+            "关闭多瓶模式恢复单瓶输入",
+            app.volume_field.visible is True,
+            str(app.volume_field.visible),
+        )
+
+    # 6.13 生长实验：创建、加瓶、测量、绘图接口提示
+    app.switch_view("growth")
+    if multi_parent and len(new_batches) == 2:
+        app.growth_name_field.value = "UI 生长实验"
+        app.growth_cell_line_field.value = multi_parent["cell_line"]
+        app.growth_started_field.value = "2026-12-01T09:00:00"
+        app.growth_planned_field.value = "21"
+        app.create_growth_experiment()
+        report.check(
+            "客户端新建生长实验",
+            "UI 生长实验" in str((app.growth_detail.get("experiment") or {}).get("name")),
+            str(app.growth_detail.get("experiment")),
+        )
+        app.growth_batch_dd.value = new_batches[0]["batch_id"]
+        app.growth_condition_field.value = "低血清"
+        app.add_growth_arm()
+        app.growth_batch_dd.value = new_batches[1]["batch_id"]
+        app.growth_condition_field.value = "对照"
+        app.add_growth_arm()
+        report.check(
+            "客户端添加两瓶到生长实验",
+            len(app.growth_detail.get("arms") or []) == 2,
+            str(app.growth_detail.get("arms")),
+        )
+        arms = app.growth_detail.get("arms") or []
+        if len(arms) == 2:
+            app.growth_measurement_fields[arms[0]["arm_id"]].value = "2.5 2.6 2.45 2.55"
+            app.growth_measurement_fields[arms[1]["arm_id"]].value = "2.0 3.0 1.5 3.5"
+            app.growth_measure_time_field.value = "2026-12-02T09:00:00"
+            app.record_growth_measurement()
+            report.check(
+                "客户端保存两瓶测量并标记失败",
+                "已保存 2 条测量" in app.status_text.value
+                and "NORMAL" in app.growth_measurements_text.value
+                and "ERROR" in app.growth_measurements_text.value,
+                app.status_text.value,
+            )
+            report.check(
+                "生长视图显示绘图接口未接入",
+                app.growth_plot_available is False
+                and "绘图接口待接入" in app.growth_plot_status.value,
+                app.growth_plot_status.value,
+            )
+            # 同一天再记一次（只填第一瓶）
+            app.growth_measurement_fields[arms[0]["arm_id"]].value = "2.0 3.0 2.2 2.8"
+            app.growth_measure_time_field.value = "2026-12-02T17:00:00"
+            app.record_growth_measurement()
+            report.check(
+                "客户端允许同一天多次测量",
+                "已保存 1 条测量" in app.status_text.value
+                and app.growth_measurements_text.value.count("·") >= 3,
+                app.status_text.value,
+            )
+            app.toggle_growth_status()
+            report.check(
+                "客户端可切换生长实验完成状态",
+                (app.growth_detail.get("experiment") or {}).get("status") == "COMPLETED",
+                str(app.growth_detail.get("experiment")),
+            )
 
     return report.summary()
 

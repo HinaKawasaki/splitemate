@@ -16,6 +16,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TESTS = Path(__file__).resolve().parent
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/ubuntu/UbuntuMono-BI.ttf",
+    str(ROOT / "assets" / "fonts" / "NotoSansCJK-Subset.otf"),
+)
+FONT_PATH = os.environ.get("SPLITEMATE_TEST_FONT") or next(
+    (path for path in FONT_CANDIDATES if os.path.exists(path)), FONT_CANDIDATES[0]
+)
 
 CONFIG_TEMPLATE = """\
 [server]
@@ -33,7 +40,7 @@ height_mm = 10.0
 margin_x = 10
 margin_y = 10
 line_height = 30
-font_path = "/usr/share/fonts/truetype/ubuntu/UbuntuMono-BI.ttf"
+font_path = "{font}"
 font_size = 28
 out_dir = "{labels}"
 
@@ -76,13 +83,16 @@ def main() -> int:
     port = free_port()
     config_path = workdir / "config.toml"
     config_path.write_text(
-        CONFIG_TEMPLATE.format(db=workdir / "test.db", labels=workdir / "labels", port=port),
+        CONFIG_TEMPLATE.format(
+            db=workdir / "test.db", labels=workdir / "labels", port=port, font=FONT_PATH
+        ),
         encoding="utf-8",
     )
     base = f"http://127.0.0.1:{port}"
     env = dict(
         os.environ,
         SPLITEMATE_CONFIG=str(config_path),
+        SPLITEMATE_PENDING_DIR=str(workdir / "pending"),
         SPLITEMATE_TEST_API=base,
         PYTHONUNBUFFERED="1",
     )

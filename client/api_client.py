@@ -10,6 +10,8 @@
 """
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import requests
 
 
@@ -98,14 +100,153 @@ class SplitMateApi:
     def health(self) -> dict:
         return self._request("GET", "/api/health", timeout=self.health_timeout)
 
-    def get_config(self) -> dict:
-        return self._request("GET", "/api/config")
+    def get_config(self, on_date: str | None = None) -> dict:
+        params = {"date": on_date} if on_date else None
+        return self._request("GET", "/api/config", params=params)
 
     def update_config(self, items: dict, updated_by: str = "", effective_from: str | None = None) -> dict:
         payload = {"items": items, "updated_by": updated_by}
         if effective_from:
             payload["effective_from"] = effective_from
         return self._request("POST", "/api/config", json=payload)
+
+    def transfection_defaults(self, on_date: str | None = None) -> dict:
+        params = {"date": on_date} if on_date else None
+        return self._request("GET", "/api/transfection/defaults", params=params)
+
+    def transfection_calc(self, **fields) -> dict:
+        """DNA/PEI 只算不写；空值不发送，由服务端回落到当前 SOP 默认值。"""
+        payload = {
+            key: value
+            for key, value in fields.items()
+            if value is not None and not (isinstance(value, str) and not value.strip())
+        }
+        return self._request("POST", "/api/transfection/calc", json=payload)
+
+    def list_pending(self) -> list[dict]:
+        return (self._request("GET", "/api/pending") or {}).get("sessions", [])
+
+    def analyze_pending(self, session_key: str) -> dict:
+        return self._request(
+            "POST", "/api/pending/analyze", json={"session_key": session_key}
+        )
+
+    def record_statistical_review(self, session_key: str) -> dict:
+        return self._request(
+            "POST", "/api/passage", json={"review_session_key": session_key}
+        )
+
+    def list_growth_experiments(self) -> list[dict]:
+        return (
+            self._request("GET", "/api/growth/experiments") or {}
+        ).get("experiments", [])
+
+    def create_growth_experiment(
+        self,
+        *,
+        name: str,
+        cell_line: str,
+        started_at: str,
+        planned_days: int | None = None,
+        note: str = "",
+    ) -> dict:
+        payload = {
+            "name": name,
+            "cell_line": cell_line,
+            "started_at": started_at,
+            "note": note,
+        }
+        if planned_days is not None:
+            payload["planned_days"] = planned_days
+        return self._request("POST", "/api/growth/experiments", json=payload)
+
+    def get_growth_experiment(self, experiment_id: int) -> dict:
+        return self._request("GET", f"/api/growth/experiments/{experiment_id}")
+
+    def update_growth_experiment(
+        self,
+        experiment_id: int,
+        *,
+        status: str | None = None,
+        note: str | None = None,
+    ) -> dict:
+        payload: dict = {}
+        if status is not None:
+            payload["status"] = status
+        if note is not None:
+            payload["note"] = note
+        return self._request(
+            "PATCH", f"/api/growth/experiments/{experiment_id}", json=payload
+        )
+
+    def add_growth_arm(
+        self,
+        experiment_id: int,
+        *,
+        batch_id: str,
+        condition: str = "",
+        note: str = "",
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/growth/experiments/{experiment_id}/arms",
+            json={"batch_id": batch_id, "condition": condition, "note": note},
+        )
+
+    def record_growth_measurements(
+        self,
+        experiment_id: int,
+        *,
+        measured_at: str,
+        operator: str = "",
+        note: str = "",
+        measurements: list[dict],
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/growth/experiments/{experiment_id}/measurements",
+            json={
+                "measured_at": measured_at,
+                "operator": operator,
+                "note": note,
+                "measurements": measurements,
+            },
+        )
+
+    def get_growth_series(
+        self,
+        experiment_id: int,
+        *,
+        include_warning: bool = True,
+        include_error: bool = True,
+    ) -> dict:
+        return self._request(
+            "GET",
+            f"/api/growth/experiments/{experiment_id}/series",
+            params={
+                "include_warning": int(include_warning),
+                "include_error": int(include_error),
+            },
+        )
+
+    def growth_plot_url(
+        self,
+        experiment_id: int,
+        *,
+        scale: str = "linear",
+        include_warning: bool = True,
+        include_error: bool = True,
+    ) -> str:
+        query = urlencode(
+            {
+                "scale": scale,
+                "include_warning": int(include_warning),
+                "include_error": int(include_error),
+            }
+        )
+        return (
+            f"{self.browser_base_url}/api/growth/experiments/{experiment_id}/plot.png?{query}"
+        )
 
     def list_batches(self, status: str | None = None, limit: int = 200) -> list[dict]:
         params: dict = {"limit": limit}
@@ -128,20 +269,24 @@ class SplitMateApi:
     def passage_calc(
         self,
         raw_counts,
-        target_volume_ml: float,
+        target_volume_ml: float | None = None,
         *,
         date: str | None = None,
         target_density: float | None = None,
         mix_type: str | None = None,
         additive: str = "",
         culture_type: str = "",
+        bottles: list[dict] | None = None,
     ) -> dict:
         payload = {
             "raw_counts": raw_counts,
-            "target_volume_ml": target_volume_ml,
             "additive": additive,
             "culture_type": culture_type,
         }
+        if target_volume_ml is not None:
+            payload["target_volume_ml"] = target_volume_ml
+        if bottles is not None:
+            payload["bottles"] = bottles
         if date:
             payload["date"] = date
         if target_density:
@@ -187,7 +332,7 @@ class SplitMateApi:
     def create_passage(
         self,
         raw_counts,
-        target_volume_ml: float,
+        target_volume_ml: float | None = None,
         *,
         cell_line: str,
         passage: int,
@@ -201,10 +346,10 @@ class SplitMateApi:
         force: bool = False,
         close_parent: bool = False,
         culture_type: str = "",
+        bottles: list[dict] | None = None,
     ) -> dict:
         payload = {
             "raw_counts": raw_counts,
-            "target_volume_ml": target_volume_ml,
             "cell_line": cell_line,
             "passage": passage,
             "parent_batch_id": parent_batch_id,
@@ -215,6 +360,10 @@ class SplitMateApi:
             "close_parent": close_parent,
             "culture_type": culture_type,
         }
+        if target_volume_ml is not None:
+            payload["target_volume_ml"] = target_volume_ml
+        if bottles is not None:
+            payload["bottles"] = bottles
         if date:
             payload["date"] = date
         if target_density:

@@ -20,6 +20,20 @@ import PIL.ImageFont
 
 VERSION = "0.2.0"
 
+WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+DEFAULT_CI_HALFWIDTH = 0.15
+
+# 双侧 95% t 分位表（df=1..30）。df>30 用近似式，精度足够给实验员看。
+_T_CRIT_95 = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+    6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+    11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+    21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060,
+    26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045, 30: 2.042,
+}
+
 # 仅在调用方没有提供工艺表阈值时使用；正常流程由 process_config 覆盖
 DEFAULT_THRESHOLDS = {
     "qc.rd.normal": 0.15,
@@ -72,6 +86,48 @@ def get_cv(ls, avg: float | None = None) -> float:
     return math.sqrt(variance) / avg
 
 
+def _t_critical_95(degrees: int) -> float:
+    degrees = max(1, int(degrees))
+    if degrees in _T_CRIT_95:
+        return _T_CRIT_95[degrees]
+    # 30 以上 t 分位缓慢逼近 1.96；这个近似在 df 31..1000 误差小于 0.01
+    return 1.96 + 2.4 / degrees
+
+
+def confidence_interval_95(ls) -> dict:
+    """均值的 95% 置信区间（t 分布，按样本标准差）。"""
+    n = len(ls)
+    if n == 0:
+        return {
+            "n": 0, "avg": None, "sd": None, "se": None, "t": None,
+            "half_width": None, "relative_half_width": None,
+            "ci_low": None, "ci_high": None,
+        }
+    avg = get_avg(ls)
+    if n < 2:
+        return {
+            "n": n, "avg": avg, "sd": None, "se": None, "t": None,
+            "half_width": None, "relative_half_width": None,
+            "ci_low": None, "ci_high": None,
+        }
+    variance = sum((value - avg) ** 2 for value in ls) / (n - 1)
+    sd = math.sqrt(variance)
+    se = sd / math.sqrt(n)
+    t_value = _t_critical_95(n - 1)
+    half_width = t_value * se
+    return {
+        "n": n,
+        "avg": avg,
+        "sd": sd,
+        "se": se,
+        "t": t_value,
+        "half_width": half_width,
+        "relative_half_width": half_width / avg if avg else None,
+        "ci_low": avg - half_width,
+        "ci_high": avg + half_width,
+    }
+
+
 def reliability_metrics(ls) -> dict:
     """一次性给出判定要用到的全部指标，供接口返回给客户端展示。"""
     metrics: dict = {"n": len(ls)}
@@ -112,6 +168,29 @@ def thresholds_from_config(config: dict | None) -> dict:
     return _as_thresholds({key: config.get(key) for key in DEFAULT_THRESHOLDS})
 
 
+def stat_ci_halfwidth_from_config(config: dict | None) -> float:
+    """统计复核的「均值 95% 置信区间相对半宽」上限。"""
+    raw = (config or {}).get("qc.ci.halfwidth")
+    if raw in (None, ""):
+        return DEFAULT_CI_HALFWIDTH
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"qc.ci.halfwidth 必须是数字：{raw!r}") from None
+    if not 0 < value <= 1:
+        raise ValueError(f"qc.ci.halfwidth 必须在 (0, 1] 内：{value}")
+    return value
+
+
+def reliability_level(ok: bool, message: str) -> str:
+    """把 (ok, message) 归一成 normal / warning / error。"""
+    if not ok:
+        return "error"
+    if str(message or "").strip().lower().startswith("warning"):
+        return "warning"
+    return "normal"
+
+
 def analyze_reliability(ls, thresholds: dict | None = None) -> tuple[bool, str]:
     """判定一组计数值是否可用于计算。
 
@@ -150,6 +229,47 @@ def analyze_reliability(ls, thresholds: dict | None = None) -> tuple[bool, str]:
     return False, "Error: 偏差过大，建议排查后重测"
 
 
+def statistical_review(
+    ls,
+    thresholds: dict | None = None,
+    ci_halfwidth: float = DEFAULT_CI_HALFWIDTH,
+) -> dict:
+    """多组未通过尝试合并后的双判据复核。
+
+    判据 A：合并均值的 95% 置信区间相对半宽 <= ci_halfwidth。
+    判据 B：现有 RD/CV 校验（normal / warning / error）。
+
+    合并结论：
+      * 两项都正常 → normal
+      * 两项都严重不过（A 不通过，B 为 error）→ error
+      * 其余（只差一项，或任一项只是 warning）→ warning
+    """
+    ok, message = analyze_reliability(ls, thresholds)
+    dispersion_level = reliability_level(ok, message)
+    ci = confidence_interval_95(ls)
+    relative = ci.get("relative_half_width")
+    ci_ok = relative is not None and relative <= float(ci_halfwidth)
+    if ci_ok and dispersion_level == "normal":
+        level = "normal"
+    elif (not ci_ok) and dispersion_level == "error":
+        level = "error"
+    else:
+        level = "warning"
+    return {
+        "level": level,
+        "ci_ok": bool(ci_ok),
+        "ci_halfwidth": float(ci_halfwidth),
+        "ci": ci,
+        "dispersion": {
+            "level": dispersion_level,
+            "ok": bool(ok),
+            "message": message,
+        },
+        "metrics": reliability_metrics(ls),
+        "thresholds": _as_thresholds(thresholds),
+    }
+
+
 # --------------------------------------------------------------------------
 # 传代配方：C1 * V1 = C2 * V2
 # --------------------------------------------------------------------------
@@ -178,6 +298,94 @@ def get_c2(on_date: datetime.date | None = None, config: dict | None = None) -> 
     if not 0 < value < 10:
         raise ValueError(f"接种密度 {value} 超出合理范围 (0, 10)，请检查工艺表")
     return value
+
+
+def config_preview(
+    config: dict | None,
+    on_date: datetime.date | None = None,
+    label_conf: dict | None = None,
+) -> dict:
+    """生成「保存后下次传代将使用什么」的生效预览（不写库）。
+
+    语义：
+      * 从生效日（或今天）起往后看 7 天，取第一个显式配置了
+        ``seeding.c2.<星期>`` 的日子作为「下次传代」；
+      * 7 天内都没有显式配置时，退回生效日当天并注明「按默认值」；
+      * C2 与真实计算走同一个 :func:`get_c2`，避免预览和算出来的不一致；
+      * 标签尺寸/DPI 来自设备层 config.toml，不在 process_config 里。
+    """
+    day = on_date or datetime.date.today()
+    if isinstance(day, datetime.datetime):
+        day = day.date()
+    cfg = config or {}
+
+    passage_day = None
+    source = "seeding.c2.default"
+    from_default = False
+    for offset in range(7):
+        candidate = day + datetime.timedelta(days=offset)
+        key = f"seeding.c2.{candidate.isoweekday()}"
+        if str(cfg.get(key, "") or "").strip():
+            passage_day = candidate
+            source = key
+            break
+    if passage_day is None:
+        passage_day = day
+        from_default = True
+
+    warning = None
+    c2 = None
+    try:
+        c2 = get_c2(passage_day, cfg)
+    except ValueError as exc:
+        warning = str(exc)
+
+    label_conf = label_conf or {}
+    try:
+        width_mm = float(label_conf.get("width_mm", 20.0))
+        height_mm = float(label_conf.get("height_mm", 10.0))
+    except (TypeError, ValueError):
+        width_mm, height_mm = 20.0, 10.0
+    try:
+        dpi = int(label_conf.get("dpi", 300))
+    except (TypeError, ValueError):
+        dpi = 300
+    try:
+        font_size = int(label_conf.get("font_size", 28))
+    except (TypeError, ValueError):
+        font_size = 28
+
+    weekday = passage_day.isoweekday()
+    weekday_label = WEEKDAY_NAMES[weekday - 1]
+    if c2 is None:
+        text = (
+            f"生效预览：未能确定 {passage_day.isoformat()}（{weekday_label}）的 C2："
+            f"{warning or '缺少接种密度配置'}"
+        )
+    else:
+        suffix = "（按默认值）" if from_default else ""
+        text = (
+            f"生效预览：下次传代 {passage_day.isoformat()}（{weekday_label}）"
+            f"将使用 C2={c2:g} ×10⁶ cells/mL{suffix}；"
+            f"标签 {width_mm:g}×{height_mm:g} mm @ {dpi} dpi"
+        )
+
+    return {
+        "date": passage_day.isoformat(),
+        "weekday": weekday,
+        "weekday_label": weekday_label,
+        "c2": c2,
+        "c2_source": source,
+        "from_default": from_default,
+        "label": {
+            "width_mm": width_mm,
+            "height_mm": height_mm,
+            "dpi": dpi,
+            "font_size": font_size,
+        },
+        "text": text,
+        "warning": warning,
+    }
 
 
 def get_v1(avg: float, c2: float, v2: float) -> float:

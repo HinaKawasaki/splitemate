@@ -19,6 +19,11 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 - **可靠度校验**：n=1 只警告、n=2 看 RD、n≥3 同时看 RD 与 CV，未通过时可选择强制记录
 - **工艺参数可追溯**：接种密度、QC 阈值存在数据库里，带 `effective_from`，能回答「那天的 C2 是多少」
 - **设备参数与工艺参数分离**：打印机 DPI／标签尺寸／字体在 `config.toml`，工艺在 `/settings` 页面
+- **配置生效预览**：保存工艺参数后显示下次传代将使用的 C2，以及标签尺寸和 DPI，不用等下一条记录才发现配错
+- **未通过计数复核**：Warning / Error 不再直接出标签，而是按「父批次 + 计数日期」暂存到 `/tmp`；累计 3 次后可跨实验统计，按「合并均值 95% 置信区间 + RD/CV」双判据给出结论，可用时记为 `STATISTICAL_REVIEW`，原始尝试随记录一起留档
+- **一次传代多瓶**：同一种子批次可在一次分装中产生多瓶，每瓶有自己的条件、目标密度/体积、配方和标签，批次谱系里仍是一个 SPLIT 动作
+- **生长实验**：一个实验可包含多个瓶/条件，数周内每天可多次记录密度；Warning/Error 照常保存并标记；曲线数据与绘图接缝见 [docs/growth-experiment.md](docs/growth-experiment.md) 与 [docs/growth-plot-interface.md](docs/growth-plot-interface.md)
+- **转染 DNA/PEI 计算**：按 SOP 配置的母液浓度与质量比，算出每孔/总量的 DNA、PEI、稀释液体积，支持损耗余量；只算不写，进入批次谱系要等完整转染流程（文档 [docs/transfection-calculator.md](docs/transfection-calculator.md)）
 - **标签自动适配**：批次号过长时自动缩小字号，不会被裁掉
 - **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE 同一套结构（目前只有传代在用）
 - **细胞用途 → 目标密度**：按「对数期范围 / 期望密度 / 间隔」规划 C2；页面与接口已就绪，算法待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明 [docs/density-module.md](docs/density-module.md)）
@@ -128,17 +133,25 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 | 内容 | 位置 | 谁改 |
 |---|---|---|
 | 打印机 DPI、标签尺寸、字体、输出目录、数据库路径 | `config.toml` | 管理员（改完自动重载） |
-| 接种密度（按星期）、QC 阈值、批次编号模板 | `/settings` 页面，或 `POST /api/config` | 实验员 |
+| 接种密度（按星期）、QC 阈值、统计复核 CI 半宽、批次编号模板 | `/settings` 页面，或 `POST /api/config` | 实验员 |
 
 ## HTTP 接口
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/health` | 健康检查 |
-| GET/POST | `/api/config` | 读／改工艺参数 |
+| GET/POST | `/api/config` | 读／改工艺参数（响应含生效预览 `preview`） |
 | GET | `/api/batches`、`/api/batches/<id>` | 批次列表／详情（含谱系与动作流水） |
-| POST | `/api/passage/calc` | 只计算，不写库 |
-| POST | `/api/passage` | 计算 + 记录 + 生成标签 |
+| POST | `/api/passage/calc` | 只计算，不写库；带 `bottles` 时按瓶返回配方 |
+| POST | `/api/passage` | 计算 + 记录 + 生成标签；Warning/Error 自动暂存待复核，`review_session_key` 写统计复核记录，`bottles` 为多瓶分装 |
+| GET | `/api/pending` | 列出 `/tmp` 中暂存的未通过尝试 |
+| POST | `/api/pending/analyze` | 合并同一会话并计算统计复核（只算不写） |
+| GET/POST | `/api/growth/experiments` | 生长实验列表／新建 |
+| GET | `/api/growth/experiments/<id>` | 生长实验详情（瓶、测量、绘图是否可用） |
+| POST | `/api/growth/experiments/<id>/arms` | 往实验里加瓶（批次 + 条件） |
+| POST | `/api/growth/experiments/<id>/measurements` | 记录一次测量（可一次写多瓶、可同日多次） |
+| GET | `/api/growth/experiments/<id>/series` | 生长曲线数据（可过滤 Warning/Error） |
+| GET | `/api/growth/experiments/<id>/plot.png` | 生长曲线 PNG（绘图接口未接入时 501） |
 | POST | `/api/density/plan` | 细胞用途 → 目标密度（算法未接入时返回 501） |
 | GET | `/api/label/<name>` | 标签 BMP（`?download=1` 走附件） |
 | GET | `/api/preview/<name>` | 标签 PNG（界面预览用） |

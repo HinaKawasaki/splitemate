@@ -128,6 +128,50 @@ EN: dict[str, str] = {
         "The algorithm lives in server/density.py. Until it is implemented, "
         "this page shows “algorithm not connected”; validation and the API already work."
     ),
+    # 转染 DNA/PEI
+    "转染用量": "Transfection",
+    "按当前 SOP 计算每孔与总量的 DNA、PEI 和稀释液体积；只计算，不写入转染记录。默认值来自工艺设置。": (
+        "Calculate DNA, PEI and diluent volumes per vessel and in total "
+        "according to the current SOP. Calculation only; no transfection record is written. "
+        "Defaults come from protocol settings."
+    ),
+    "容器/板型": "Vessel/format",
+    "孔/皿数量": "Number of wells/dishes",
+    "每孔细胞数（可选）": "Cells per well (optional)",
+    "每孔 DNA（µg）": "DNA per well (µg)",
+    "DNA 母液（µg/µL）": "DNA stock (µg/µL)",
+    "PEI 母液（mg/mL）": "PEI stock (mg/mL)",
+    "PEI:DNA 质量比": "PEI:DNA mass ratio",
+    "每孔复合物体积（mL）": "Complex volume per well (mL)",
+    "损耗余量（%）": "Overage (%)",
+    "计算用量": "Calculate amounts",
+    "重新载入默认值": "Reload defaults",
+    "复合物体积已包含 DNA/PEI 本身体积；PEI:DNA 是质量比，例如 2 表示每 1 µg DNA 配 2 µg PEI。": (
+        "Complex volume includes the DNA and PEI volumes themselves. "
+        "PEI:DNA is a mass ratio; 2 means 2 µg PEI per 1 µg DNA."
+    ),
+    "转染 DNA/PEI 默认参数": "Transfection DNA/PEI defaults",
+    "复合物体积已包含 DNA/PEI 本身体积；这些是转染计算器的预填值。": (
+        "Complex volume includes the DNA and PEI volumes themselves. "
+        "These values prefill the transfection calculator."
+    ),
+    "每孔用量": "Per-vessel amounts",
+    "母液体积": "Stock volume",
+    "稀释液": "Diluent",
+    "复合物体积": "Complex volume",
+    "每孔细胞数": "Cells per well",
+    "每 10⁶ cells DNA": "DNA per 10⁶ cells",
+    "总量": "Total",
+    "复合物": "Complex mixture",
+    "建议配制": "Prepare",
+    "含": "with",
+    "余量": "overage",
+    "相当于": "for",
+    "只计算，未写入记录": "Calculated only; nothing recorded",
+    "已载入转染默认参数": "Transfection defaults loaded",
+    "已算出转染用量（只计算，未写入记录）": (
+        "Transfection amounts calculated (not recorded)"
+    ),
     # 谱系
     "选一个批次作为根节点，向下展开后代。绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。": (
         "Pick a batch as the root and expand its descendants. "
@@ -163,6 +207,57 @@ EN: dict[str, str] = {
     "保存设置": "Save",
     "重新加载": "Reload",
     "生效日期": "Effective date",
+    "生效预览": "Effective preview",
+    "暂无预览": "No preview",
+    "数据复核": "Data review",
+    "细胞操作": "Cell operations",
+    "普通传代": "Passage",
+    "生长实验": "Growth experiment",
+    "标记完成": "Mark completed",
+    "重新打开": "Reopen",
+    "一次分装多瓶": "Split into multiple bottles",
+    "添加一瓶": "Add a bottle",
+    "条件/瓶标签": "Condition / bottle",
+    "目标密度 C2（可空）": "Target density C2 (optional)",
+    "配比(可空)": "Mix formula (optional)",
+    "培养类型": "Culture type",
+    "删除": "Remove",
+    "下载标签": "Download label",
+    "刷新实验": "Refresh experiments",
+    "新建生长实验": "New growth experiment",
+    "实验名称": "Experiment name",
+    "开始时间": "Start time",
+    "计划天数（可空）": "Planned days (optional)",
+    "选择生长实验": "Pick a growth experiment",
+    "瓶 / 分组": "Bottles / groups",
+    "选择瓶/批次": "Pick a bottle/batch",
+    "（暂无批次）": "(no batches)",
+    "组别/条件": "Group / condition",
+    "添加瓶": "Add bottle",
+    "记录本次测量（同一天可以多次）": "Record measurements (multiple per day allowed)",
+    "测量时间": "Measurement time",
+    "本次备注": "Note",
+    "保存本次测量": "Save measurements",
+    "生长曲线": "Growth curve",
+    "忽略未通过数据（Warning/Error）": "Ignore failed data (Warning/Error)",
+    "纵轴": "Y axis",
+    "线性": "Linear",
+    "对数": "Log",
+    "刷新曲线": "Refresh curve",
+    "曲线图片加载失败；请检查绘图接口或刷新重试": (
+        "Curve image failed to load; check the plot endpoint or retry"
+    ),
+    "选择待复核会话": "Pick a review session",
+    "（先刷新）": "(refresh first)",
+    "刷新": "Refresh",
+    "跨实验统计": "Pool attempts",
+    "用合并均值生成标签并记录": "Use pooled mean to label and record",
+    "统计复核 CI 半宽": "CI half-width",
+    "这里列出 /tmp 中同一父批次、同一计数日期暂存的 Warning/Error 尝试。累计 3 次后可跨实验统计；不会为了通过而删除其中任何一条。": (
+        "Warning/Error attempts for the same parent batch and count date are "
+        "temporarily stored in /tmp. After three attempts you can pool them; "
+        "attempts are never dropped just to make the check pass."
+    ),
     "周一 C2": "Mon C2",
     "周二 C2": "Tue C2",
     "周三 C2": "Wed C2",
@@ -209,6 +304,7 @@ PREFIX_EN: dict[str, str] = {
     "正在生成标签": "Generating label",
     "生成失败：": "Failed: ",
     "计算失败：": "Failed: ",
+    "读取转染默认值失败：": "Failed to load transfection defaults: ",
     "未写入记录": "Not recorded",
     "下一个编号": "Next ID",
     "已展开": "Rendered",
