@@ -123,6 +123,49 @@ class SplitMateApi:
         }
         return self._request("POST", "/api/transfection/calc", json=payload)
 
+    def transfection_record(self, **fields) -> dict:
+        """保存一次转染记录；空字符串不发送，布尔值（如 create_output）保留。"""
+        payload = {
+            key: value
+            for key, value in fields.items()
+            if value is not None and not (isinstance(value, str) and not value.strip())
+        }
+        return self._request("POST", "/api/transfection/runs", json=payload)
+
+    def list_transfection_runs(self, batch_id: str | None = None, limit: int = 20) -> list[dict]:
+        params: dict = {"limit": limit}
+        if batch_id:
+            params["batch_id"] = batch_id
+        return (
+            self._request("GET", "/api/transfection/runs", params=params) or {}
+        ).get("runs", [])
+
+    def get_transfection_run(self, run_id: int) -> dict:
+        return (
+            self._request("GET", f"/api/transfection/runs/{int(run_id)}") or {}
+        ).get("run", {})
+
+    def list_transfection_measurements(self, run_id: int) -> list[dict]:
+        return (
+            self._request(
+                "GET", f"/api/transfection/runs/{int(run_id)}/measurements"
+            )
+            or {}
+        ).get("measurements", [])
+
+    def record_transfection_measurement(self, run_id: int, **fields) -> dict:
+        """记录效率/存活率；空字符串不发送。"""
+        payload = {
+            key: value
+            for key, value in fields.items()
+            if value is not None and not (isinstance(value, str) and not value.strip())
+        }
+        return self._request(
+            "POST",
+            f"/api/transfection/runs/{int(run_id)}/measurements",
+            json=payload,
+        )
+
     def list_pending(self) -> list[dict]:
         return (self._request("GET", "/api/pending") or {}).get("sessions", [])
 
@@ -404,6 +447,24 @@ class SplitMateApi:
     def label_preview_url(self, filename: str) -> str:
         """界面预览用 PNG（BMP 在部分 Flutter 环境下渲染不出来）。"""
         return f"{self.browser_base_url}/api/preview/{filename}"
+
+    def transfection_card_url(self, run_id: int) -> str:
+        """可打印的转染操作卡（浏览器打开）。"""
+        return f"{self.browser_base_url}/api/transfection/runs/{int(run_id)}/card"
+
+    def transfection_plans_url(self) -> str:
+        """转染实验方案页面（独立网页）。"""
+        return f"{self.browser_base_url}/transfection/plans"
+
+    def transfection_tube_label_url(
+        self, run_id: int, group_id: int, tube: str, download: bool = True
+    ) -> str:
+        """DNA/PEI 管标签 BMP 地址。"""
+        suffix = "?download=1" if download else ""
+        return (
+            f"{self.browser_base_url}/api/transfection/runs/{int(run_id)}"
+            f"/labels/{int(group_id)}/{tube}{suffix}"
+        )
 
     @staticmethod
     def parse_counts(text: str) -> list[float]:

@@ -57,6 +57,9 @@ CONFIG_FIELDS = (
        ("transfection.pei_stock_mg_per_ml", "PEI 母液 (mg/mL)"),
        ("transfection.pei_dna_mass_ratio", "PEI:DNA 质量比"),
        ("transfection.complex_volume_ml", "每孔复合物体积 (mL)"),
+       ("transfection.complex_volume_mode", "复合物体积口径 (final/per_tube)"),
+       ("transfection.dna_diluent_share_percent", "DNA 管稀释液比例 (%)"),
+       ("transfection.min_pipette_volume_ul", "移液下限 (µL)"),
        ("transfection.overage_percent", "转染损耗余量 (%)")]
 )
 
@@ -511,6 +514,98 @@ class SplitMateApp:
         self.tx_overage_field = ft.TextField(
             label=t("损耗余量（%）"), value="", width=140
         )
+        self.tx_preset_dd = ft.Dropdown(
+            label=t("板型预设"),
+            width=200,
+            value="",
+            options=[ft.dropdown.Option(key="", text=t("（自定义）"))],
+        )
+        bind_change(self.tx_preset_dd, self.on_tx_preset_change)
+        self.tx_presets: list = []
+        self.tx_mode_dd = ft.Dropdown(
+            label=t("复合物体积口径"),
+            width=260,
+            value="final",
+            options=[
+                ft.dropdown.Option(
+                    key="final", text=t("最终总体积（含 DNA/PEI）")
+                ),
+                ft.dropdown.Option(key="per_tube", text=t("每管各加的稀释液")),
+            ],
+        )
+        self.tx_share_field = ft.TextField(
+            label=t("DNA 管稀释液比例（%）"), value="50", width=210
+        )
+        self.tx_min_pipette_field = ft.TextField(
+            label=t("移液下限（µL）"), value="1", width=160
+        )
+        self.tx_groups_column = ft.Column(spacing=4)
+        self.tx_groups: list = []
+        self.tx_batch_dd = ft.Dropdown(
+            label=t("来源细胞批次"),
+            width=340,
+            value="",
+            options=[ft.dropdown.Option(key="", text=t("（先刷新）"))],
+        )
+        self.tx_dna_lot_field = ft.TextField(
+            label=t("DNA 批号（可选）"), value="", width=170
+        )
+        self.tx_pei_lot_field = ft.TextField(
+            label=t("PEI 批号（可选）"), value="", width=170
+        )
+        self.tx_operator_field = ft.TextField(
+            label=t("操作人"), value="", width=130
+        )
+        self.tx_note_field = ft.TextField(
+            label=t("转染备注（可选）"), value="", width=260
+        )
+        self.tx_create_output = ft.Checkbox(
+            label=t("转染后建立新批次（写入谱系）"), value=True
+        )
+        self.tx_runs_column = ft.Column(
+            spacing=4, scroll=ft.ScrollMode.AUTO, height=140
+        )
+        self.tx_run_dd = ft.Dropdown(
+            label=t("选择转染记录"),
+            width=320,
+            value="",
+            options=[ft.dropdown.Option(key="", text=t("（先刷新）"))],
+        )
+        bind_change(self.tx_run_dd, self.on_tx_run_change)
+        self.tx_measure_group_dd = ft.Dropdown(
+            label=t("分组"),
+            width=160,
+            value="",
+            options=[ft.dropdown.Option(key="", text="-")],
+        )
+        self.tx_eff_field = ft.TextField(
+            label=t("转染效率（%，重复孔用逗号/空格分隔）"),
+            value="",
+            width=330,
+        )
+        self.tx_via_field = ft.TextField(
+            label=t("存活率（%，重复孔同上）"), value="", width=280
+        )
+        self.tx_hours_field = ft.TextField(
+            label=t("转染后小时数"), value="", width=140
+        )
+        self.tx_method_field = ft.TextField(
+            label=t("测量方法"), value="", width=160
+        )
+        self.tx_measure_note_field = ft.TextField(
+            label=t("测量备注"), value="", width=220
+        )
+        self.tx_measure_operator_field = ft.TextField(
+            label=t("操作人"), value="", width=120
+        )
+        self.tx_measurements_column = ft.Column(
+            spacing=4, scroll=ft.ScrollMode.AUTO, height=150
+        )
+        self.tx_current_run = None
+        self.tx_measuring = False
+        self._last_tx_measure = None
+        self.tx_recording = False
+        self._last_tx_record = None
         self.tx_result_column = ft.Column(
             spacing=4, scroll=ft.ScrollMode.AUTO, height=300
         )
@@ -1003,7 +1098,8 @@ class SplitMateApp:
                     ft.Text(t("密度规划"), size=16, weight="bold"),
                     ft.Container(expand=True),
                     make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
-                ]
+                ],
+                wrap=True,
             ),
             ft.Text(
                 t(
@@ -1065,18 +1161,27 @@ class SplitMateApp:
                 [
                     ft.Text(t("转染用量"), size=16, weight="bold"),
                     ft.Container(expand=True),
+                    make_button(
+                        t("转染实验方案（新页面）"),
+                        on_click=self.open_transfection_plans,
+                    ),
                     make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
                 ]
             ),
             ft.Text(
                 t(
                     "按当前 SOP 计算每孔与总量的 DNA、PEI 和稀释液体积；"
-                    "只计算，不写入转染记录。默认值来自工艺设置。"
+                    "计算本身不写入记录，需要时在下方显式保存。默认值来自工艺设置。"
                 ),
                 size=11,
             ),
             ft.Row(
-                [self.tx_vessel_field, self.tx_vessels_field, self.tx_cells_field],
+                [
+                    self.tx_preset_dd,
+                    self.tx_vessel_field,
+                    self.tx_vessels_field,
+                    self.tx_cells_field,
+                ],
                 wrap=True,
             ),
             ft.Row(
@@ -1084,8 +1189,31 @@ class SplitMateApp:
                 wrap=True,
             ),
             ft.Row(
-                [self.tx_ratio_field, self.tx_complex_field, self.tx_overage_field],
+                [self.tx_ratio_field, self.tx_complex_field, self.tx_mode_dd],
                 wrap=True,
+            ),
+            ft.Row(
+                [
+                    self.tx_share_field,
+                    self.tx_min_pipette_field,
+                    self.tx_overage_field,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    ft.Text(t("一板多组（可选）"), size=12, weight="bold"),
+                    make_button(t("添加分组"), on_click=self.add_tx_group),
+                    make_button(t("清除分组"), on_click=self.clear_tx_groups),
+                ],
+                wrap=True,
+            ),
+            self.tx_groups_column,
+            ft.Text(
+                t(
+                    "分组留空时使用上方输入；每组可单独填孔数、每孔 DNA 与每孔复合物体积。"
+                ),
+                size=10,
             ),
             ft.Row(
                 [
@@ -1103,9 +1231,84 @@ class SplitMateApp:
                 border_radius=10,
                 bgcolor="#FAFAFA",
             ),
+            ft.Divider(height=8),
+            ft.Text(t("保存本次转染（写入记录与谱系）"), size=13, weight="bold"),
+            ft.Row(
+                [
+                    self.tx_batch_dd,
+                    self.tx_dna_lot_field,
+                    self.tx_pei_lot_field,
+                    self.tx_operator_field,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    self.tx_note_field,
+                    self.tx_create_output,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    make_button(t("保存为转染记录"), on_click=self.do_transfection_record),
+                    make_button(
+                        t("刷新转染记录"),
+                        on_click=lambda e: self.load_transfection_runs(),
+                    ),
+                ],
+                wrap=True,
+            ),
+            ft.Text(t("最近转染记录"), size=11, weight="bold"),
+            ft.Container(
+                content=self.tx_runs_column,
+                padding=8,
+                border_radius=8,
+                bgcolor="#FAFAFA",
+            ),
+            ft.Divider(height=8),
+            ft.Text(t("转染效率与存活率"), size=13, weight="bold"),
+            ft.Row(
+                [self.tx_run_dd, self.tx_measure_group_dd],
+                wrap=True,
+            ),
+            ft.Row(
+                [self.tx_eff_field, self.tx_via_field, self.tx_hours_field],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    self.tx_method_field,
+                    self.tx_measure_operator_field,
+                    self.tx_measure_note_field,
+                ],
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    make_button(t("保存效率/存活率"), on_click=self.do_transfection_measure),
+                    make_button(t("打开操作卡"), on_click=self.open_transfection_card),
+                    make_button(
+                        t("DNA 管标签"),
+                        on_click=lambda e: self.open_transfection_tube_label("dna"),
+                    ),
+                    make_button(
+                        t("PEI 管标签"),
+                        on_click=lambda e: self.open_transfection_tube_label("pei"),
+                    ),
+                ],
+                wrap=True,
+            ),
+            ft.Container(
+                content=self.tx_measurements_column,
+                padding=8,
+                border_radius=8,
+                bgcolor="#FAFAFA",
+            ),
             ft.Text(
                 t(
-                    "复合物体积已包含 DNA/PEI 本身体积；PEI:DNA 是质量比，"
+                    "「最终总体积」已包含 DNA/PEI 本身体积；「每管稀释液」是 "
+                    "DNA 管与 PEI 管各加的稀释液。PEI:DNA 是质量比，"
                     "例如 2 表示每 1 µg DNA 配 2 µg PEI。"
                 ),
                 size=10,
@@ -1206,12 +1409,17 @@ class SplitMateApp:
                     self.settings_fields["transfection.pei_stock_mg_per_ml"],
                     self.settings_fields["transfection.pei_dna_mass_ratio"],
                     self.settings_fields["transfection.complex_volume_ml"],
+                    self.settings_fields["transfection.complex_volume_mode"],
+                    self.settings_fields["transfection.dna_diluent_share_percent"],
+                    self.settings_fields["transfection.min_pipette_volume_ul"],
                     self.settings_fields["transfection.overage_percent"],
                 ],
                 wrap=True,
             ),
             ft.Text(
-                t("复合物体积已包含 DNA/PEI 本身体积；这些是转染计算器的预填值。"),
+                t(
+                    "这些是转染计算器的预填值；复合物体积口径填 final 或 per_tube。"
+                ),
                 size=10,
             ),
             ft.Divider(height=8),
@@ -1876,8 +2084,10 @@ class SplitMateApp:
         self.page.update()
         if name == "growth":
             self.load_growth_experiments()
-        if name == "transfection" and not self.tx_defaults_loaded:
-            self.load_transfection_defaults()
+        if name == "transfection":
+            if not self.tx_defaults_loaded:
+                self.load_transfection_defaults()
+            self.load_transfection_runs()
 
     def _prefill_density_form(self) -> None:
         """从传代页带过来细胞系和体积，少填两个框；用户已经填过的不覆盖。"""
@@ -2852,6 +3062,90 @@ class SplitMateApp:
 
     # ---------------- 转染 DNA/PEI 用量 ----------------
 
+    def on_tx_preset_change(self, _event=None) -> None:
+        """选中板型预设后，把板型、每孔 DNA 与复合物体积填进表单。"""
+        preset_id = (self.tx_preset_dd.value or "").strip()
+        if not preset_id:
+            return
+        preset = next(
+            (item for item in self.tx_presets if item.get("id") == preset_id), None
+        )
+        if preset is None:
+            self.set_status(f"未知的板型预设：{preset_id}", error=True)
+            return
+        if preset.get("vessel_label") is not None:
+            self.tx_vessel_field.value = str(preset["vessel_label"])
+        for key, field in (
+            ("dna_ug_per_vessel", self.tx_dna_ug_field),
+            ("complex_volume_ml", self.tx_complex_field),
+        ):
+            if preset.get(key) is not None:
+                field.value = fmt_number(preset[key])
+        name = preset.get("name") or preset_id
+        self.set_status(
+            f"已按预设「{name}」填入板型、每孔 DNA 与复合物体积；其余参数沿用 SOP"
+        )
+        self.page.update()
+
+    def add_tx_group(
+        self,
+        _event=None,
+        label: str = "",
+        vessels: str = "",
+        dna_ug_per_vessel: str = "",
+        complex_volume_ml: str = "",
+    ) -> None:
+        """添加一组一板多组的输入行；留空的字段沿用上方输入。"""
+        index = len(self.tx_groups) + 1
+        fields = {
+            "label": ft.TextField(
+                label=t("组名"), value=label or f"组 {index}", width=120, text_size=12
+            ),
+            "vessels": ft.TextField(
+                label=t("孔数"), value=vessels, width=90, text_size=12
+            ),
+            "dna_ug_per_vessel": ft.TextField(
+                label=t("每孔 DNA（µg）"),
+                value=dna_ug_per_vessel,
+                width=140,
+                text_size=12,
+            ),
+            "complex_volume_ml": ft.TextField(
+                label=t("每孔复合物体积（mL）"),
+                value=complex_volume_ml,
+                width=180,
+                text_size=12,
+            ),
+        }
+        entry = {"fields": fields}
+
+        def remove(_event, entry=entry) -> None:
+            if entry in self.tx_groups:
+                self.tx_groups.remove(entry)
+                self.tx_groups_column.controls.remove(entry["row"])
+                self.page.update()
+
+        row = ft.Row(
+            [
+                fields["label"],
+                fields["vessels"],
+                fields["dna_ug_per_vessel"],
+                fields["complex_volume_ml"],
+                make_button(t("删除"), on_click=remove),
+            ],
+            wrap=True,
+        )
+        entry["row"] = row
+        self.tx_groups.append(entry)
+        self.tx_groups_column.controls.append(row)
+        self.page.update()
+
+    def clear_tx_groups(self, _event=None) -> None:
+        """清空一板多组的输入行。"""
+        self.tx_groups.clear()
+        self.tx_groups_column.controls.clear()
+        self.page.update()
+
     def load_transfection_defaults(self, _event=None, force: bool = False) -> None:
         """载入当前生效的 SOP 默认值；默认不覆盖用户已经改过的字段。"""
         try:
@@ -2867,6 +3161,9 @@ class SplitMateApp:
             "pei_stock_mg_per_ml": self.tx_pei_stock_field,
             "pei_dna_mass_ratio": self.tx_ratio_field,
             "complex_volume_ml": self.tx_complex_field,
+            "complex_volume_mode": self.tx_mode_dd,
+            "dna_diluent_share_percent": self.tx_share_field,
+            "min_pipette_volume_ul": self.tx_min_pipette_field,
             "overage_percent": self.tx_overage_field,
         }
         for key, field in fields.items():
@@ -2876,6 +3173,18 @@ class SplitMateApp:
             if not force and (field.value or "").strip():
                 continue
             field.value = value if isinstance(value, str) else fmt_number(value)
+        self.tx_presets = data.get("presets") or []
+        self.tx_preset_dd.options = [
+            ft.dropdown.Option(key="", text=t("（自定义）"))
+        ] + [
+            ft.dropdown.Option(
+                key=str(preset.get("id")),
+                text=str(preset.get("name") or preset.get("id")),
+            )
+            for preset in self.tx_presets
+            if preset.get("id")
+        ]
+        self.tx_preset_dd.value = ""
         self.tx_defaults_loaded = True
         if not force:
             self.set_status("已载入转染默认参数")
@@ -2885,7 +3194,7 @@ class SplitMateApp:
         def text(field) -> str:
             return (field.value or "").strip()
 
-        return {
+        payload = {
             "vessel_label": text(self.tx_vessel_field),
             "vessels": text(self.tx_vessels_field),
             "cells_per_vessel": text(self.tx_cells_field),
@@ -2894,8 +3203,23 @@ class SplitMateApp:
             "pei_stock_mg_per_ml": text(self.tx_pei_stock_field),
             "pei_dna_mass_ratio": text(self.tx_ratio_field),
             "complex_volume_ml": text(self.tx_complex_field),
+            "complex_volume_mode": self.tx_mode_dd.value or "final",
+            "dna_diluent_share_percent": text(self.tx_share_field),
+            "min_pipette_volume_ul": text(self.tx_min_pipette_field),
             "overage_percent": text(self.tx_overage_field),
         }
+        groups = []
+        for entry in self.tx_groups:
+            fields = entry.get("fields") or {}
+            group = {"label": (fields["label"].value or "").strip()}
+            for key in ("vessels", "dna_ug_per_vessel", "complex_volume_ml"):
+                value = (fields[key].value or "").strip()
+                if value:
+                    group[key] = value
+            groups.append(group)
+        if groups:
+            payload["groups"] = groups
+        return payload
 
     def do_transfection_calc(self, _event=None) -> None:
         try:
@@ -2911,20 +3235,410 @@ class SplitMateApp:
         self._render_transfection_result(data)
         self.set_status("已算出转染用量（只计算，未写入记录）")
 
-    def _render_transfection_result(self, data: dict) -> None:
+    def load_transfection_runs(self, _event=None) -> None:
+        """读取最近转染记录，显示摘要；不改变当前输入。"""
+        try:
+            runs = self.api.list_transfection_runs(limit=10)
+        except ApiError as exc:
+            self.tx_runs_column.controls.clear()
+            self.tx_runs_column.controls.append(
+                ft.Text(
+                    f"读取转染记录失败：{exc}",
+                    size=11,
+                    color=COLORS.RED,
+                    selectable=True,
+                )
+            )
+            self.page.update()
+            return
+        self.tx_runs_column.controls.clear()
+        run_options = [ft.dropdown.Option(key="", text=t("（选择转染记录）"))] + [
+            ft.dropdown.Option(
+                key=str(run.get("run_id")),
+                text=(
+                    f'#{run.get("run_id")} · {run.get("performed_at")} · '
+                    f'{run.get("vessel_label") or "-"}'
+                ),
+            )
+            for run in runs
+        ]
+        self.tx_run_dd.options = run_options
+        if not runs:
+            self.tx_runs_column.controls.append(ft.Text(t("暂无转染记录"), size=11))
+            self.tx_run_dd.value = ""
+            self.tx_current_run = None
+            self.tx_measure_group_dd.options = [
+                ft.dropdown.Option(key="", text="-")
+            ]
+            self.tx_measure_group_dd.value = ""
+            self.tx_measurements_column.controls.clear()
+            self.page.update()
+            return
+        for run in runs:
+            groups = run.get("groups") or []
+            parts = []
+            for group in groups:
+                inputs = group.get("inputs") or {}
+                label = str(group.get("label") or "").strip() or "组"
+                parts.append(
+                    f'{label}:{fmt_number(inputs.get("vessels"))} 孔×'
+                    f'{fmt_number(inputs.get("dna_ug_per_vessel"))} µg'
+                )
+            line = (
+                f'#{run.get("run_id")} · {run.get("performed_at")} · '
+                f'{run.get("vessel_label") or "-"} · {len(groups)} 组'
+            )
+            if run.get("output_batch_id"):
+                line += (
+                    f' · {run.get("batch_id")} → {run.get("output_batch_id")}'
+                )
+            else:
+                line += f' · {t("来源")} {run.get("batch_id")}'
+            self.tx_runs_column.controls.append(
+                ft.Text(line, size=11, selectable=True)
+            )
+            details = []
+            if parts:
+                details.append("；".join(parts))
+            if run.get("operator"):
+                details.append(f'{t("操作人")} {run.get("operator")}')
+            if run.get("dna_lot"):
+                details.append(f'DNA {run.get("dna_lot")}')
+            if run.get("pei_lot"):
+                details.append(f'PEI {run.get("pei_lot")}')
+            if run.get("note"):
+                details.append(str(run.get("note")))
+            if details:
+                self.tx_runs_column.controls.append(
+                    ft.Text("　".join(details), size=10, selectable=True)
+                )
+        if (self.tx_run_dd.value or "").strip() not in [
+            option.key for option in run_options
+        ]:
+            self.tx_run_dd.value = str(runs[0].get("run_id"))
+        self.page.update()
+        if self.tx_run_dd.value:
+            self.on_tx_run_change()
+
+    def on_tx_run_change(self, _event=None) -> None:
+        """选中一条转染记录后，刷新分组与效率/存活率读数。"""
+        run_id_text = (self.tx_run_dd.value or "").strip()
+        if not run_id_text:
+            self.tx_current_run = None
+            self.tx_measure_group_dd.options = [
+                ft.dropdown.Option(key="", text="-")
+            ]
+            self.tx_measure_group_dd.value = ""
+            self.tx_measurements_column.controls.clear()
+            self.page.update()
+            return
+        try:
+            run = self.api.get_transfection_run(int(run_id_text))
+        except (ApiError, ValueError) as exc:
+            self.set_status(f"读取转染记录失败：{exc}", error=True)
+            return
+        self.tx_current_run = run
+        groups = run.get("groups") or []
+        group_options = [
+            ft.dropdown.Option(
+                key=str(group.get("group_id")),
+                text=str(group.get("label") or f"组 {index}"),
+            )
+            for index, group in enumerate(groups, 1)
+            if group.get("group_id") is not None
+        ]
+        self.tx_measure_group_dd.options = group_options or [
+            ft.dropdown.Option(key="", text="-")
+        ]
+        keys = [option.key for option in self.tx_measure_group_dd.options]
+        if (self.tx_measure_group_dd.value or "") not in keys:
+            self.tx_measure_group_dd.value = keys[0] if keys else ""
+        self.render_tx_measurements(run.get("measurements") or [])
+        self.page.update()
+
+    def render_tx_measurements(self, measurements: list) -> None:
+        """把一次转染的效率/存活率读数写进结果列。"""
+        self.tx_measurements_column.controls.clear()
+        verdict_map = {
+            "NORMAL": t("正常"),
+            "WARNING": t("警告"),
+            "ERROR": t("未通过"),
+        }
+        if not measurements:
+            self.tx_measurements_column.controls.append(
+                ft.Text(t("暂无效率/存活率读数"), size=11)
+            )
+            return
+        for item in measurements:
+            parts = [str(item.get("measured_at") or "-")]
+            if item.get("hours_after") is not None:
+                parts.append(f'{fmt_number(item.get("hours_after"))} h')
+            if item.get("group_label"):
+                parts.append(f'{t("组")} {item.get("group_label")}')
+            if item.get("efficiency_values"):
+                verdict = verdict_map.get(
+                    str(item.get("efficiency_verdict") or ""),
+                    str(item.get("efficiency_verdict") or ""),
+                )
+                parts.append(
+                    f'{t("效率")} {fmt_number(item.get("efficiency_avg"))}%'
+                    f'（n={len(item.get("efficiency_values") or [])}'
+                    + (f"，{verdict}" if verdict else "")
+                    + "）"
+                )
+            if item.get("viability_values"):
+                verdict = verdict_map.get(
+                    str(item.get("viability_verdict") or ""),
+                    str(item.get("viability_verdict") or ""),
+                )
+                parts.append(
+                    f'{t("存活率")} {fmt_number(item.get("viability_avg"))}%'
+                    f'（n={len(item.get("viability_values") or [])}'
+                    + (f"，{verdict}" if verdict else "")
+                    + "）"
+                )
+            self.tx_measurements_column.controls.append(
+                ft.Text(" · ".join(parts), size=11, selectable=True)
+            )
+            details = []
+            if item.get("efficiency_rd") is not None:
+                details.append(f'效率 RD={fmt_number(item.get("efficiency_rd"))}')
+            if item.get("efficiency_cv") is not None:
+                details.append(f'效率 CV={fmt_number(item.get("efficiency_cv"))}')
+            if item.get("viability_rd") is not None:
+                details.append(f'存活率 RD={fmt_number(item.get("viability_rd"))}')
+            if item.get("viability_cv") is not None:
+                details.append(f'存活率 CV={fmt_number(item.get("viability_cv"))}')
+            if item.get("method"):
+                details.append(f'{t("测量方法")} {item.get("method")}')
+            if item.get("operator"):
+                details.append(f'{t("操作人")} {item.get("operator")}')
+            if item.get("note"):
+                details.append(str(item.get("note")))
+            if details:
+                self.tx_measurements_column.controls.append(
+                    ft.Text("　".join(details), size=10, selectable=True)
+                )
+
+    def do_transfection_measure(self, _event=None) -> None:
+        """保存一次效率/存活率读数（可带重复孔）。"""
+        if self.tx_measuring:
+            return
+        run = self.tx_current_run or {}
+        if not run.get("run_id"):
+            self.set_status("请先选择转染记录", error=True)
+            return
+        group_id = (self.tx_measure_group_dd.value or "").strip()
+        if not group_id:
+            self.set_status("请选择分组", error=True)
+            return
+        efficiency = (self.tx_eff_field.value or "").strip()
+        viability = (self.tx_via_field.value or "").strip()
+        if not efficiency and not viability:
+            self.set_status("转染效率与存活率至少填一项", error=True)
+            return
+        payload = {
+            "group_id": group_id,
+            "efficiency_values": efficiency,
+            "viability_values": viability,
+            "hours_after": (self.tx_hours_field.value or "").strip(),
+            "method": (self.tx_method_field.value or "").strip(),
+            "note": (self.tx_measure_note_field.value or "").strip(),
+            "operator": (self.tx_measure_operator_field.value or "").strip(),
+        }
+        key = repr(sorted(payload.items()))
+        if (
+            self._last_tx_measure is not None
+            and time.monotonic() - self._last_tx_measure[0] < RECORD_DEDUPE_SECONDS
+            and self._last_tx_measure[1] == key
+        ):
+            return
+        self.tx_measuring = True
+        self.set_status("正在保存效率/存活率…")
+        self.page.update()
+        try:
+            data = self.api.record_transfection_measurement(
+                int(run["run_id"]), **payload
+            )
+        except ApiError as exc:
+            self.tx_measuring = False
+            self.set_status(f"保存读数失败：{exc}", error=True)
+            return
+        except Exception:  # noqa: BLE001 - 意外异常也要解锁
+            self.tx_measuring = False
+            self.page.update()
+            raise
+        self.tx_measuring = False
+        self._last_tx_measure = (time.monotonic(), key)
+        self.tx_eff_field.value = ""
+        self.tx_via_field.value = ""
+        self.on_tx_run_change()
+        measurement = data.get("measurement") or {}
+        self.set_status(
+            f'已保存读数：{measurement.get("group_label") or group_id}'
+        )
+
+    def _current_tx_run_id(self):
+        value = (self.tx_run_dd.value or "").strip()
+        if value:
+            try:
+                return int(value)
+            except ValueError:
+                pass
+        run = self.tx_current_run or {}
+        if run.get("run_id") is not None:
+            try:
+                return int(run["run_id"])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def open_transfection_card(self, _event=None) -> None:
+        """在浏览器打开当前记录的可打印操作卡。"""
+        run_id = self._current_tx_run_id()
+        if run_id is None:
+            self.set_status("请先选择转染记录", error=True)
+            return
+        self._open_url(self.api.transfection_card_url(run_id))
+
+    def open_transfection_plans(self, _event=None) -> None:
+        """在新页面打开转染实验方案（批量导入/计数/操作指导表）。"""
+        self._open_url(self.api.transfection_plans_url())
+
+    def open_transfection_tube_label(self, tube: str) -> None:
+        """下载当前分组 DNA/PEI 管的 BMP 标签。"""
+        run_id = self._current_tx_run_id()
+        if run_id is None:
+            self.set_status("请先选择转染记录", error=True)
+            return
+        group_id = (self.tx_measure_group_dd.value or "").strip()
+        if not group_id:
+            self.set_status("请选择分组", error=True)
+            return
+        try:
+            group_number = int(group_id)
+        except ValueError:
+            self.set_status("分组无效", error=True)
+            return
+        self._open_url(
+            self.api.transfection_tube_label_url(run_id, group_number, tube)
+        )
+
+    def do_transfection_record(self, _event=None) -> None:
+        """把当前配方显式保存为转染记录（计算本身仍然不写库）。"""
+        if self.tx_recording:
+            return
+        batch_id = (self.tx_batch_dd.value or "").strip()
+        if not batch_id:
+            self.set_status("请先选择来源细胞批次", error=True)
+            return
+        payload = self._transfection_payload()
+        payload.update(
+            {
+                "batch_id": batch_id,
+                "dna_lot": (self.tx_dna_lot_field.value or "").strip(),
+                "pei_lot": (self.tx_pei_lot_field.value or "").strip(),
+                "operator": (self.tx_operator_field.value or "").strip(),
+                "note": (self.tx_note_field.value or "").strip(),
+                "create_output": bool(self.tx_create_output.value),
+            }
+        )
+        key = repr(sorted(payload.items()))
+        if (
+            self._last_tx_record is not None
+            and time.monotonic() - self._last_tx_record[0] < RECORD_DEDUPE_SECONDS
+            and self._last_tx_record[1] == key
+        ):
+            return
+        self.tx_recording = True
+        self.set_status("正在保存转染记录…")
+        self.page.update()
+        try:
+            data = self.api.transfection_record(**payload)
+        except ApiError as exc:
+            self.tx_recording = False
+            self.set_status(f"保存转染记录失败：{exc}", error=True)
+            return
+        except Exception:  # noqa: BLE001 - 意外异常也要解锁
+            self.tx_recording = False
+            self.page.update()
+            raise
+        self.tx_recording = False
+        self._last_tx_record = (time.monotonic(), key)
+
+        result = data.get("result") or {}
+        if result:
+            self._render_transfection_result(result, saved=True)
+        run = data.get("run") or {}
+        if run.get("run_id") is not None:
+            self.tx_run_dd.value = str(run["run_id"])
+        self.load_transfection_runs()
+        self.refresh_batches()
+        message = f'已保存转染记录 #{run.get("run_id")}'
+        if run.get("output_batch_id"):
+            message += f'，输出批次 {run.get("output_batch_id")}'
+        self.set_status(message)
+
+    def _render_transfection_result(self, data: dict, saved: bool = False) -> None:
         self.tx_result_column.controls.clear()
+        groups = data.get("groups") or []
+        if groups:
+            for group in groups:
+                self._render_tx_recipe(group, title=str(group.get("label") or ""))
+            aggregate = data.get("aggregate") or {}
+            requested = aggregate.get("requested") or {}
+            self._tx_add(t("各组总计"), weight="bold", size=13)
+            self._tx_add(
+                f'DNA：{fmt_number(requested.get("dna_ug"))} µg / '
+                f'{fmt_number(requested.get("dna_volume_ul"))} µL'
+            )
+            self._tx_add(
+                f'PEI：{fmt_number(requested.get("pei_ug"))} µg / '
+                f'{fmt_number(requested.get("pei_volume_ul"))} µL'
+            )
+            self._tx_add(
+                f'{t("复合物")}：{fmt_number(requested.get("complex_volume_ml"))} mL'
+            )
+            self._tx_add(
+                f'{t("稀释液")}：{fmt_number(requested.get("diluent_volume_ul"))} µL'
+            )
+            self._tx_add(
+                f'{t("最终体积")}：{fmt_number(requested.get("final_volume_ul"))} µL'
+            )
+            self._tx_add(
+                t("各组按自己的配方单独配制；总量只用于核对。"), size=10
+            )
+        else:
+            self._render_tx_recipe(data)
+        self._tx_add(
+            t("已保存为转染记录") if saved else t("只计算，未写入记录"),
+            size=10,
+            italic=True,
+        )
+        self.page.update()
+
+    def _tx_add(self, value: str, **kwargs) -> None:
+        kwargs.setdefault("selectable", True)
+        self.tx_result_column.controls.append(ft.Text(value, **kwargs))
+
+    def _render_tx_recipe(self, data: dict, title: str = "") -> None:
+        """渲染一组配方：每孔、总量、建议配制与双管分液。"""
+        add = self._tx_add
         per = data.get("per_vessel") or {}
         requested = data.get("requested") or {}
         prepared = data.get("prepared") or {}
         inputs = data.get("inputs") or {}
-
-        def add(value: str, **kwargs) -> None:
-            kwargs.setdefault("selectable", True)
-            self.tx_result_column.controls.append(ft.Text(value, **kwargs))
+        mode = inputs.get("complex_volume_mode") or "final"
+        volume_label = (
+            t("每管稀释液") if mode == "per_tube" else t("复合物体积")
+        )
 
         label = str(inputs.get("vessel_label") or "").strip()
-        title = f'{t("每孔用量")} · {label}' if label else t("每孔用量")
-        add(title, weight="bold", size=14)
+        heading_parts = [title] if title else []
+        heading_parts.append(t("每孔用量"))
+        if label:
+            heading_parts.append(label)
+        add(" · ".join(heading_parts), weight="bold", size=14)
         add(
             f'DNA：{fmt_number(per.get("dna_ug"))} µg'
             f'（{t("母液体积")} {fmt_number(per.get("dna_volume_ul"))} µL）'
@@ -2933,8 +3647,19 @@ class SplitMateApp:
             f'PEI：{fmt_number(per.get("pei_ug"))} µg'
             f'（{t("母液体积")} {fmt_number(per.get("pei_volume_ul"))} µL）'
         )
-        add(f'{t("稀释液")}：{fmt_number(per.get("diluent_volume_ul"))} µL')
-        add(f'{t("复合物体积")}：{fmt_number(per.get("complex_volume_ml"))} mL')
+        add(
+            f'{t("稀释液")}：{fmt_number(per.get("diluent_volume_ul"))} µL'
+            f'（{t("DNA 管")} {fmt_number(per.get("tube_a_diluent_ul"))} µL + '
+            f'{t("PEI 管")} {fmt_number(per.get("tube_b_diluent_ul"))} µL）'
+        )
+        add(
+            f'{volume_label}：{fmt_number(per.get("complex_volume_ml"))} mL'
+        )
+        add(f'{t("最终体积")}：{fmt_number(per.get("final_volume_ul"))} µL')
+        add(
+            f'{t("DNA 管体积")}：{fmt_number(per.get("tube_a_volume_ul"))} µL · '
+            f'{t("PEI 管体积")}：{fmt_number(per.get("tube_b_volume_ul"))} µL'
+        )
         if per.get("cells_per_vessel") is not None:
             add(f'{t("每孔细胞数")}：{fmt_number(per.get("cells_per_vessel"))}')
             add(
@@ -2956,7 +3681,12 @@ class SplitMateApp:
             f'{fmt_number(requested.get("pei_volume_ul"))} µL'
         )
         add(f'{t("复合物")}：{fmt_number(requested.get("complex_volume_ml"))} mL')
-        add(f'{t("稀释液")}：{fmt_number(requested.get("diluent_volume_ul"))} µL')
+        add(
+            f'{t("稀释液")}：{fmt_number(requested.get("diluent_volume_ul"))} µL'
+            f'（{t("DNA 管")} {fmt_number(requested.get("tube_a_diluent_ul"))} µL + '
+            f'{t("PEI 管")} {fmt_number(requested.get("tube_b_diluent_ul"))} µL）'
+        )
+        add(f'{t("最终体积")}：{fmt_number(requested.get("final_volume_ul"))} µL')
 
         overage = float(prepared.get("overage_percent") or 0)
         if overage > 0:
@@ -2981,12 +3711,22 @@ class SplitMateApp:
             add(
                 f'{t("稀释液")}：'
                 f'{fmt_number(prepared.get("diluent_volume_ul"))} µL'
+                f'（{t("DNA 管")} {fmt_number(prepared.get("tube_a_diluent_ul"))} µL + '
+                f'{t("PEI 管")} {fmt_number(prepared.get("tube_b_diluent_ul"))} µL）'
+            )
+            add(
+                f'{t("最终体积")}：'
+                f'{fmt_number(prepared.get("final_volume_ul"))} µL'
+            )
+            add(
+                f'{t("DNA 管体积")}：'
+                f'{fmt_number(prepared.get("tube_a_volume_ul"))} µL · '
+                f'{t("PEI 管体积")}：'
+                f'{fmt_number(prepared.get("tube_b_volume_ul"))} µL'
             )
 
         for warning in data.get("warnings") or []:
             add(f"⚠ {warning}", size=11, color=COLORS.ORANGE)
-        add(t("只计算，未写入记录"), size=10, italic=True)
-        self.page.update()
 
     def _format_tree(self, data: dict) -> str:
         """把节点/边渲染成三段文字：当前、来源链、后代。"""
@@ -3317,10 +4057,17 @@ class SplitMateApp:
         self.batches_by_id = {batch["batch_id"]: batch for batch in batches}
         self.parent_dd.options = options
         self.tree_dd.options = list(options)
+        self.tx_batch_dd.options = [
+            ft.dropdown.Option(key="", text=t("（选择来源批次）"))
+        ] + [option for option in options if option.key]
         if self.tree_dd.value not in [option.key for option in options]:
             self.tree_dd.value = ""
         if current not in [option.key for option in options]:
             self.parent_dd.value = ""
+        if self.tx_batch_dd.value not in [
+            option.key for option in self.tx_batch_dd.options
+        ]:
+            self.tx_batch_dd.value = ""
         self.page.update()
         if self.parent_dd.value:
             self.on_parent_change()

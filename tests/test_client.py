@@ -136,6 +136,39 @@ def main() -> int:
         f"{app.tx_dna_ug_field.value!r} / {app.tx_dna_stock_field.value!r} / "
         f"{app.tx_pei_stock_field.value!r}",
     )
+    report.check(
+        "转染口径与移液下限已预填",
+        app.tx_mode_dd.value == "final"
+        and (app.tx_share_field.value or "").strip() == "50"
+        and (app.tx_min_pipette_field.value or "").strip() == "1",
+        f"{app.tx_mode_dd.value!r} / {app.tx_share_field.value!r} / "
+        f"{app.tx_min_pipette_field.value!r}",
+    )
+    report.check(
+        "转染板型预设已加载",
+        len(app.tx_preset_dd.options) >= 4,
+        str(len(app.tx_preset_dd.options)),
+    )
+    plan_launch_before = len(page.launched)
+    app.open_transfection_plans()
+    report.check(
+        "客户端打开转染实验方案页",
+        len(page.launched) == plan_launch_before + 1
+        and page.launched[-1].endswith("/transfection/plans"),
+        page.launched[-1] if page.launched else "",
+    )
+    app.tx_preset_dd.value = "96well"
+    app.on_tx_preset_change()
+    report.check(
+        "选板型预设填入 DNA 与复合物体积",
+        app.tx_vessel_field.value == "96 孔板"
+        and app.tx_dna_ug_field.value == "0.1"
+        and app.tx_complex_field.value == "0.02",
+        f"{app.tx_vessel_field.value!r} / {app.tx_dna_ug_field.value!r} / "
+        f"{app.tx_complex_field.value!r}",
+    )
+    app.tx_preset_dd.value = ""
+    app.tx_vessel_field.value = "6 孔板"
     app.tx_vessels_field.value = "2"
     app.tx_cells_field.value = "2000000"
     app.tx_dna_ug_field.value = "2"
@@ -150,6 +183,11 @@ def main() -> int:
     report.check(
         "转染计算显示稀释液",
         "稀释液" in tx_body and "194" in tx_body,
+        tx_body[:240],
+    )
+    report.check(
+        "转染计算显示双管分液",
+        "DNA 管" in tx_body and "PEI 管" in tx_body and "97" in tx_body,
         tx_body[:240],
     )
     report.check(
@@ -174,6 +212,170 @@ def main() -> int:
         "复合物体积太小" in texts(app.tx_result_column),
         texts(app.tx_result_column)[:240],
     )
+    app.tx_complex_field.value = "0.2"
+    app.tx_mode_dd.value = "per_tube"
+    app.do_transfection_calc()
+    per_tube_body = texts(app.tx_result_column)
+    report.check(
+        "转染每管稀释液口径可切换",
+        "每管稀释液" in per_tube_body
+        and "406" in per_tube_body
+        and "893.2" in per_tube_body,
+        per_tube_body[:320],
+    )
+    app.tx_mode_dd.value = "final"
+    app.add_tx_group(label="A", vessels="2", dna_ug_per_vessel="2")
+    app.add_tx_group(label="B", vessels="3", dna_ug_per_vessel="1")
+    app.do_transfection_calc()
+    group_body = texts(app.tx_result_column)
+    report.check(
+        "一板多组在客户端显示各组",
+        "A · 每孔用量" in group_body and "B · 每孔用量" in group_body,
+        group_body[:240],
+    )
+    report.check(
+        "一板多组在客户端显示合计",
+        "各组总计" in group_body and "7" in group_body,
+        group_body[:520],
+    )
+    app.clear_tx_groups()
+    report.check(
+        "分组可清空",
+        len(app.tx_groups) == 0 and len(app.tx_groups_column.controls) == 0,
+        str(len(app.tx_groups)),
+    )
+    report.check(
+        "转染来源批次可选择",
+        len(app.tx_batch_dd.options) > 1,
+        str(len(app.tx_batch_dd.options)),
+    )
+    source_batch = next(
+        (
+            batch
+            for batch in app.batches_by_id.values()
+            if batch.get("status") == "ACTIVE" and batch.get("passage") is not None
+        ),
+        None,
+    )
+    report.check("存在可转染的活跃批次", source_batch is not None, str(source_batch))
+    if source_batch is not None:
+        app.tx_batch_dd.value = source_batch["batch_id"]
+        app.tx_dna_lot_field.value = "DNA-LOT-CLIENT"
+        app.tx_pei_lot_field.value = "PEI-LOT-CLIENT"
+        app.tx_operator_field.value = "client-tester"
+        app.tx_note_field.value = "client tx"
+        app.tx_create_output.value = True
+        app.do_transfection_record()
+        report.check(
+            "客户端保存转染记录",
+            "已保存转染记录" in app.status_text.value
+            and "输出批次" in app.status_text.value,
+            app.status_text.value,
+        )
+        report.check(
+            "保存后结果标记为已保存",
+            "已保存为转染记录" in texts(app.tx_result_column),
+            texts(app.tx_result_column)[-80:],
+        )
+        runs_body = texts(app.tx_runs_column)
+        report.check(
+            "客户端显示最近转染记录",
+            "DNA-LOT-CLIENT" in runs_body and "client-tester" in runs_body,
+            runs_body[:240],
+        )
+        report.check(
+            "转染后批次已刷新进列表",
+            any(
+                "转染自" in (batch.get("note") or "")
+                for batch in app.batches_by_id.values()
+            ),
+        )
+        count_before_no_output = len(app.batches_by_id)
+        app.tx_vessels_field.value = "1"
+        app.tx_create_output.value = False
+        app.do_transfection_record()
+        report.check(
+            "客户端可不建输出批次",
+            "已保存转染记录" in app.status_text.value
+            and "输出批次" not in app.status_text.value,
+            app.status_text.value,
+        )
+        report.check(
+            "不建输出批次不新增批次",
+            len(app.batches_by_id) == count_before_no_output,
+            f"{count_before_no_output} -> {len(app.batches_by_id)}",
+        )
+        measurement_run = app.tx_current_run or {}
+        measurement_group = (app.tx_measure_group_dd.value or "").strip()
+        report.check(
+            "保存后自动选中新记录并加载分组",
+            bool(measurement_run.get("run_id") and measurement_group),
+            f'{measurement_run.get("run_id")} / {measurement_group}',
+        )
+        app.tx_eff_field.value = "80 82 78"
+        app.tx_via_field.value = "90 92"
+        app.tx_hours_field.value = "48"
+        app.tx_method_field.value = "flow"
+        app.tx_measure_operator_field.value = "measure-client"
+        app.tx_measure_note_field.value = "client measurement"
+        app.do_transfection_measure()
+        report.check(
+            "客户端保存效率与存活率",
+            "已保存读数" in app.status_text.value,
+            app.status_text.value,
+        )
+        measurement_body = texts(app.tx_measurements_column)
+        report.check(
+            "客户端显示读数与重复孔 QC",
+            "效率 80%" in measurement_body
+            and "存活率 91%" in measurement_body
+            and "正常" in measurement_body
+            and "48 h" in measurement_body,
+            measurement_body[:240],
+        )
+        report.check(
+            "保存读数后刷新记录详情",
+            len((app.tx_current_run or {}).get("measurements") or []) == 1
+            and (app.tx_eff_field.value or "") == "",
+            str(len((app.tx_current_run or {}).get("measurements") or [])),
+        )
+        app.do_transfection_measure()
+        report.check(
+            "读数至少填一项",
+            "至少填一项" in app.status_text.value,
+            app.status_text.value,
+        )
+        launched_before = len(page.launched)
+        app.open_transfection_card()
+        report.check(
+            "客户端打开操作卡",
+            len(page.launched) == launched_before + 1
+            and page.launched[-1].endswith(
+                f'/api/transfection/runs/{measurement_run.get("run_id")}/card'
+            ),
+            page.launched[-1] if page.launched else "",
+        )
+        app.open_transfection_tube_label("dna")
+        report.check(
+            "客户端下载 DNA 管标签",
+            len(page.launched) == launched_before + 2
+            and f'/labels/{measurement_group}/dna' in page.launched[-1],
+            page.launched[-1] if page.launched else "",
+        )
+        app.open_transfection_tube_label("pei")
+        report.check(
+            "客户端下载 PEI 管标签",
+            len(page.launched) == launched_before + 3
+            and f'/labels/{measurement_group}/pei' in page.launched[-1],
+            page.launched[-1] if page.launched else "",
+        )
+        app.tx_batch_dd.value = ""
+        app.do_transfection_record()
+        report.check(
+            "保存转染要求来源批次",
+            "请先选择来源细胞批次" in app.status_text.value,
+            app.status_text.value,
+        )
     app.switch_view("passage")
     report.check("可从转染返回传代", app.current_view == "passage", app.current_view)
 

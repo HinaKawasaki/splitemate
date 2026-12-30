@@ -28,7 +28,7 @@ TEMPLATE = Template(
   legend { padding: 0 6px; font-weight: 600; font-size: .95rem; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
   label { display: flex; flex-direction: column; font-size: .85rem; gap: 4px; }
-  input { padding: 8px; font-size: 1rem; border: 1px solid #bbb; border-radius: 6px; width: 100%;
+  input, select { padding: 8px; font-size: 1rem; border: 1px solid #bbb; border-radius: 6px; width: 100%;
           box-sizing: border-box; }
   button { padding: 12px 20px; font-size: 1rem; border: 0; border-radius: 8px;
            background: #1a73e8; color: #fff; width: 100%; }
@@ -100,10 +100,18 @@ $weekday_fields
       <label>PEI 母液（mg/mL）$tx_pei_stock</label>
       <label>PEI:DNA 质量比$tx_pei_ratio</label>
       <label>每孔复合物体积（mL）$tx_complex_volume</label>
+      <label>复合物体积口径
+        <select name="transfection.complex_volume_mode">$tx_complex_mode_options</select>
+      </label>
+      <label>DNA 管稀释液比例（%）$tx_diluent_share</label>
+      <label>移液下限（µL）$tx_min_pipette</label>
       <label>损耗余量（%）$tx_overage</label>
     </div>
     <p class="hint">
-      复合物体积是每孔 DNA 与 PEI 稀释液的总体积，已包含 DNA/PEI 本身体积。
+      「最终总体积」= 每孔混合后的总体积，已包含 DNA/PEI 本身体积；
+      「每管稀释液」= DNA 管与 PEI 管各加的稀释液体积（两者相加）。
+      稀释液按「DNA 管比例」拆分，默认各一半。母液用量低于移液下限时，
+      计算器会给出预稀释建议；移液下限默认 1 µL。
     </p>
   </fieldset>
 
@@ -122,7 +130,7 @@ $weekday_fields
 <h2>最近变更</h2>
 $recent_table
 
-<p class="hint"><a href="/">返回首页</a> · <a href="/api/health">健康检查</a></p>
+<p class="hint"><a href="/">返回首页</a> · <a href="/transfection/plans">转染实验方案</a> · <a href="/api/health">健康检查</a></p>
 </body>
 </html>
 """
@@ -175,6 +183,18 @@ def render(
     elif error:
         banner = f'<div class="banner err">{escape(error)}</div>'
 
+    current_mode = str(
+        config.get("transfection.complex_volume_mode") or "final"
+    ).strip()
+    tx_complex_mode_options = "\n".join(
+        f'<option value="{key}"'
+        f'{" selected" if current_mode == key else ""}>{label}</option>'
+        for key, label in (
+            ("final", "最终总体积（含 DNA/PEI）"),
+            ("per_tube", "每管各加的稀释液"),
+        )
+    )
+
     preview = preview or {}
     preview_text = escape(str(preview.get("text") or "暂无预览"))
     preview_html = (
@@ -216,6 +236,15 @@ def render(
         tx_complex_volume=_input(
             "transfection.complex_volume_ml",
             config.get("transfection.complex_volume_ml", ""),
+        ),
+        tx_complex_mode_options=tx_complex_mode_options,
+        tx_diluent_share=_input(
+            "transfection.dna_diluent_share_percent",
+            config.get("transfection.dna_diluent_share_percent", ""),
+        ),
+        tx_min_pipette=_input(
+            "transfection.min_pipette_volume_ul",
+            config.get("transfection.min_pipette_volume_ul", ""),
         ),
         tx_overage=_input(
             "transfection.overage_percent",

@@ -12,6 +12,11 @@
   POST /api/density/plan        细胞用途 → 目标密度（只算不写；算法未接入时 501）
   GET  /api/transfection/defaults DNA/PEI 计算器的 SOP 默认值
   POST /api/transfection/calc   只算 DNA/PEI 用量（不写库）
+  POST/GET /api/transfection/runs 保存/列表转染记录（TRANSFECT 动作与快照）
+  GET  /api/transfection/runs/<id> 转染记录详情（含配方与读数）
+  POST/GET /api/transfection/runs/<id>/measurements 效率/存活率读数
+  GET  /api/transfection/runs/<id>/card 可打印操作卡 HTML
+  GET  /api/transfection/runs/<id>/labels/<group>/<dna|pei> 管标签 BMP
   GET  /api/label/<filename>    标签图片（?download=1 强制下载）
 
 约定：
@@ -23,6 +28,7 @@ from __future__ import annotations
 import datetime as dt
 import functools
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -41,6 +47,10 @@ import pending_counts as pending_module
 import settings as settings_module
 import settings_page
 import transfection
+import transfection_card
+import transfection_plan
+import transfection_plan_export
+import transfection_plan_page
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +68,8 @@ TRANSFECTION_CONFIG_LIMITS = {
     "transfection.pei_stock_mg_per_ml": (0, 100),
     "transfection.pei_dna_mass_ratio": (0, 100),
     "transfection.complex_volume_ml": (0, 1000),
+    "transfection.dna_diluent_share_percent": (0, 100),
+    "transfection.min_pipette_volume_ul": (0, 1000),
     "transfection.overage_percent": (0, 100),
 }
 
@@ -706,6 +718,7 @@ def index():
     return (
         "Welcome to SplitMate!<br>"
         '<a href="/settings">工艺设置</a> · '
+        '<a href="/transfection/plans">转染实验方案</a> · '
         '<a href="/api/health">健康检查</a> · '
         "说明见 docs/plan.md"
     )
@@ -764,6 +777,15 @@ def _validate_config_items(items: dict) -> dict:
                 raise ValueError("转染容器/板型名称不能超过 80 个字符")
             cleaned[key] = label
             continue
+        if key == "transfection.complex_volume_mode":
+            mode = str(raw_value).strip().lower()
+            if mode not in transfection.COMPLEX_VOLUME_MODES:
+                raise ValueError(
+                    "转染复合物体积口径只能是 final（最终总体积）或 "
+                    "per_tube（每管稀释液）"
+                )
+            cleaned[key] = mode
+            continue
         if key.startswith("transfection.") and key not in TRANSFECTION_CONFIG_LIMITS:
             raise ValueError(f"未知的转染配置项：{key}")
         if key.startswith(NUMERIC_CONFIG_PREFIXES):
@@ -779,10 +801,13 @@ def _validate_config_items(items: dict) -> dict:
                 raise ValueError(f"统计复核 CI 半宽 {key}={value} 必须在 (0, 1] 内")
             if key in TRANSFECTION_CONFIG_LIMITS:
                 _, upper = TRANSFECTION_CONFIG_LIMITS[key]
-                if key == "transfection.overage_percent":
+                if key in (
+                    "transfection.overage_percent",
+                    "transfection.dna_diluent_share_percent",
+                ):
                     if not 0 <= value <= upper:
                         raise ValueError(
-                            f"转染损耗余量 {key}={value} 超出合理范围 [0, {upper:g}]"
+                            f"转染参数 {key}={value} 超出合理范围 [0, {upper:g}]"
                         )
                 elif not 0 < value <= upper:
                     raise ValueError(
@@ -978,8 +1003,86 @@ def transfection_defaults():
             "ok": True,
             "date": on_date.isoformat(),
             "defaults": defaults,
+            "presets": transfection.list_presets(),
         }
     )
+
+
+def _merge_transfection_payload(payload: dict, defaults: dict) -> tuple[dict, list, list]:
+    """SOP 默认值 → 板型预设 → 显式字段，后者覆盖前者。
+
+    返回合并后的输入，以及分别来自 SOP 默认值与预设的字段名。
+    """
+    preset_id = str(payload.get("preset") or "").strip()
+    preset = transfection.preset_values(preset_id) if preset_id else {}
+
+    explicit = {
+        field: payload[field]
+        for field in list(defaults) + ["vessels", "cells_per_vessel"]
+        if field in payload
+        and payload[field] is not None
+        and not (isinstance(payload[field], str) and not payload[field].strip())
+    }
+    merged = dict(defaults)
+    merged.update(preset)
+    merged.update(explicit)
+
+    preset_used = [field for field in preset if field not in explicit]
+    defaults_used = [
+        field for field in defaults if field not in explicit and field not in preset
+    ]
+    return merged, defaults_used, preset_used
+
+
+TRANSFECTION_RECIPE_KEYS = (
+    "per_vessel",
+    "requested",
+    "prepared",
+    "units",
+    "warnings",
+    "dilution_advice",
+)
+
+
+def _payload_bool(value, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower()
+    if not text:
+        return default
+    return text not in ("0", "false", "no", "off")
+
+
+def _resolve_transfection(payload: dict) -> dict:
+    """解析一次转染请求：读当天 SOP → 应用预设与显式字段 → 计算。"""
+    on_date = _parse_date(payload.get("date"))
+    database = get_db()
+    config = database.get_process_configs(prefix="transfection.", on_date=on_date)
+    defaults = transfection.defaults_from_config(config)
+    merged, defaults_used, preset_used = _merge_transfection_payload(payload, defaults)
+    preset_id = str(payload.get("preset") or "").strip() or None
+    groups = payload.get("groups")
+    if groups:
+        result = transfection.calculate_groups(merged, groups)
+    else:
+        result = transfection.calculate(merged)
+    result["date"] = on_date.isoformat()
+    result["defaults_used"] = defaults_used
+    result["preset_used"] = preset_used
+    result["preset"] = preset_id
+    return {
+        "date": on_date,
+        "config": config,
+        "defaults": defaults,
+        "merged": merged,
+        "defaults_used": defaults_used,
+        "preset_used": preset_used,
+        "preset": preset_id,
+        "groups_payload": groups,
+        "result": result,
+    }
 
 
 @app.post("/api/transfection/calc")
@@ -987,27 +1090,888 @@ def transfection_defaults():
 def transfection_calc():
     """只算 DNA/PEI 用量：不写库、不生成标签、不改变批次。"""
     payload = _payload()
-    on_date = _parse_date(payload.get("date"))
-    config = get_db().get_process_configs(prefix="transfection.", on_date=on_date)
+    return jsonify({"ok": True, **_resolve_transfection(payload)["result"]})
+
+
+def _transfection_record_groups(resolution: dict) -> list[dict]:
+    """把单组/分组计算结果整理成要落库的组列表。"""
+    result = resolution["result"]
+    if "groups" in result:
+        return [
+            {
+                "label": group.get("label", ""),
+                "inputs": group.get("inputs") or {},
+                "recipe": {
+                    key: group[key]
+                    for key in TRANSFECTION_RECIPE_KEYS
+                    if key in group
+                },
+            }
+            for group in result["groups"]
+        ]
+    inputs = result.get("inputs") or {}
+    label = str(inputs.get("vessel_label") or "").strip() or "全部"
+    return [
+        {
+            "label": label,
+            "inputs": inputs,
+            "recipe": {
+                key: result[key]
+                for key in TRANSFECTION_RECIPE_KEYS
+                if key in result
+            },
+        }
+    ]
+
+
+def _parse_percent_values(value, label: str) -> list[float]:
+    """解析效率/存活率重复值：单个数字、数组，或空格/逗号分隔的字符串。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return []
+    if isinstance(value, str):
+        items = value.replace("，", " ").replace(",", " ").split()
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        raise ValueError(f"{label}必须是数字、数字列表，或空格/逗号分隔的字符串")
+    if len(items) > 50:
+        raise ValueError(f"{label}最多 50 个重复值")
+    try:
+        numbers = [float(item) for item in items]
+    except (TypeError, ValueError):
+        raise ValueError(f"{label}中包含非数字") from None
+    for number in numbers:
+        if not math.isfinite(number):
+            raise ValueError(f"{label}必须是有限数字")
+        if not 0 <= number <= 100:
+            raise ValueError(f"{label}必须在 0–100 之间")
+    return numbers
+
+
+def _parse_measurement_time(value) -> tuple[str, dt.date]:
+    """测量时间缺省为当前时间；返回规范化 ISO 字符串与用于 QC 的日期。"""
+    if value in (None, ""):
+        now = dt.datetime.now()
+        return now.isoformat(timespec="seconds"), now.date()
+    try:
+        parsed = dt.datetime.fromisoformat(str(value).strip())
+    except ValueError:
+        raise ValueError(
+            "测量时间 measured_at 应为 ISO 日期或时间（如 2026-12-30T18:00:00）"
+        ) from None
+    return parsed.isoformat(timespec="seconds"), parsed.date()
+
+
+def _measurement_qc(values: list[float], thresholds: dict) -> tuple[dict, str]:
+    """复用传代的 RD/CV 判据，返回指标与 NORMAL/WARNING/ERROR。"""
+    if not values:
+        return {}, ""
+    metrics = dict(functions.reliability_metrics(values))
+    ok, message = functions.analyze_reliability(values, thresholds)
+    level = functions.reliability_level(ok, message)
+    metrics["message"] = message
+    verdict = {"normal": "NORMAL", "warning": "WARNING", "error": "ERROR"}[level]
+    return metrics, verdict
+
+
+@app.post("/api/transfection/runs")
+@api_route
+def record_transfection_run():
+    """保存一次转染：显式动作 + 配方快照 + 可选转染后批次。"""
+    payload = _payload()
+    resolution = _resolve_transfection(payload)
+    database = get_db()
+
+    batch_id = str(payload.get("batch_id") or "").strip()
+    if not batch_id:
+        raise ValueError("缺少来源批次 batch_id")
+    source = database.get_batch(batch_id)
+    if source is None:
+        raise ValueError(f"来源批次不存在：{batch_id}")
+
+    operator = str(payload.get("operator") or "").strip()
+    note = str(payload.get("note") or "").strip()
+    dna_lot = str(payload.get("dna_lot") or "").strip()
+    pei_lot = str(payload.get("pei_lot") or "").strip()
+    if len(dna_lot) > 80 or len(pei_lot) > 80:
+        raise ValueError("试剂批号不能超过 80 个字符")
+    create_output = _payload_bool(payload.get("create_output"), True)
+
+    output_batch_id = None
+    if create_output:
+        if source.get("passage") is None:
+            raise ValueError(
+                "来源批次缺少代次，无法生成转染后批次；可关闭「转染后建立新批次」"
+            )
+        output_batch_id = database.generate_batch_id(
+            source["cell_line"],
+            source["passage"],
+            on_date=resolution["date"],
+            culture_type="TX",
+            operator=operator,
+        )
+
+    group_rows = _transfection_record_groups(resolution)
+    merged = resolution["merged"]
+    vessel_label = str(merged.get("vessel_label") or "").strip()
+    total_vessels = sum(
+        float((group.get("inputs") or {}).get("vessels") or 0)
+        for group in group_rows
+    )
+    summary = (
+        f"转染 {vessel_label or '未注明板型'}，{len(group_rows)} 组，"
+        f"共 {total_vessels:g} 孔"
+    )
+    action_note = f"{summary}；{note}" if note else summary
+    config_snapshot = {
+        "date": resolution["date"].isoformat(),
+        "defaults": resolution["defaults"],
+        "preset": resolution["preset"],
+        "defaults_used": resolution["defaults_used"],
+        "preset_used": resolution["preset_used"],
+        "base_inputs": dict(merged),
+    }
+
+    record = database.record_transfection(
+        batch_id=batch_id,
+        output_batch_id=output_batch_id,
+        vessel_label=vessel_label,
+        performed_at=resolution["date"],
+        operator=operator,
+        note=note,
+        action_note=action_note,
+        dna_lot=dna_lot,
+        pei_lot=pei_lot,
+        config_snapshot=config_snapshot,
+        groups=group_rows,
+    )
+    run = database.get_transfection_run(record["run_id"])
+    run["batch"] = source
+    if output_batch_id:
+        run["output_batch"] = database.get_batch(output_batch_id)
+    return jsonify(
+        {
+            "ok": True,
+            "recorded": True,
+            "run": run,
+            "result": resolution["result"],
+            **record,
+        }
+    )
+
+
+@app.get("/api/transfection/runs")
+@api_route
+def list_transfection_runs():
+    """转染记录摘要列表；可选按来源/输出批次过滤。"""
+    batch_id = str(request.args.get("batch_id") or "").strip() or None
+    try:
+        limit = int(request.args.get("limit", 20))
+    except ValueError:
+        raise ValueError("limit 必须是整数") from None
+    runs = get_db().list_transfection_runs(
+        batch_id=batch_id, limit=max(1, min(limit, 200))
+    )
+    return jsonify({"ok": True, "count": len(runs), "runs": runs})
+
+
+@app.get("/api/transfection/runs/<int:run_id>")
+@api_route
+def get_transfection_run(run_id: int):
+    """单条转染记录（含配方快照与来源/输出批次）。"""
+    database = get_db()
+    run = database.get_transfection_run(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": f"转染记录不存在：{run_id}"}), 404
+    run["batch"] = database.get_batch(run["batch_id"])
+    if run.get("output_batch_id"):
+        run["output_batch"] = database.get_batch(run["output_batch_id"])
+    run["measurements"] = database.list_transfection_measurements(run_id)
+    return jsonify({"ok": True, "run": run})
+
+
+def _label_number(value) -> str:
+    if value is None or value == "":
+        return "-"
+    try:
+        return f"{float(value):.4g}"
+    except (TypeError, ValueError):
+        return "-"
+
+
+@app.get("/api/transfection/runs/<int:run_id>/card")
+@api_route
+def get_transfection_card(run_id: int):
+    """转染操作卡（可打印 HTML，只读快照）。"""
+    database = get_db()
+    run = database.get_transfection_run(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": f"转染记录不存在：{run_id}"}), 404
+    run["batch"] = database.get_batch(run["batch_id"])
+    if run.get("output_batch_id"):
+        run["output_batch"] = database.get_batch(run["output_batch_id"])
+    html = transfection_card.render(run)
+    return html, 200, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.get("/api/transfection/runs/<int:run_id>/labels/<int:group_id>/<tube>")
+@api_route
+def get_transfection_tube_label(run_id: int, group_id: int, tube: str):
+    """DNA/PEI 管标签 BMP；复用现有标签尺寸、DPI 与字体。"""
+    tube_key = str(tube).strip().lower()
+    if tube_key not in ("dna", "pei"):
+        raise ValueError("tube 只能是 dna 或 pei")
+    database = get_db()
+    run = database.get_transfection_run(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": f"转染记录不存在：{run_id}"}), 404
+    group = next(
+        (
+            item
+            for item in (run.get("groups") or [])
+            if int(item.get("group_id")) == int(group_id)
+        ),
+        None,
+    )
+    if group is None:
+        return jsonify({"ok": False, "error": f"分组不存在：{group_id}"}), 404
+    prepared = (group.get("recipe") or {}).get("prepared") or {}
+    if not prepared:
+        raise ValueError("该分组没有可用的配方快照")
+    label = str(group.get("label") or "").strip() or "全部"
+    if len(label) > 12:
+        label = label[:11] + "…"
+    if tube_key == "dna":
+        lines = [
+            f"TX#{run_id} {label} DNA",
+            f"DNA {_label_number(prepared.get('dna_volume_ul'))}µL",
+            f"稀释 {_label_number(prepared.get('tube_a_diluent_ul'))}µL",
+        ]
+    else:
+        lines = [
+            f"TX#{run_id} {label} PEI",
+            f"PEI {_label_number(prepared.get('pei_volume_ul'))}µL",
+            f"稀释 {_label_number(prepared.get('tube_b_diluent_ul'))}µL",
+        ]
+    data = functions.label_bmp(lines, dict(settings_module.get_settings().label))
+    return send_file(
+        io.BytesIO(data),
+        mimetype="image/bmp",
+        as_attachment=request.args.get("download") == "1",
+        download_name=f"tx{run_id}-g{group_id}-{tube_key}.bmp",
+        max_age=0,
+    )
+
+
+@app.post("/api/transfection/runs/<int:run_id>/measurements")
+@api_route
+def create_transfection_measurement(run_id: int):
+    """记录转染效率/存活率（可带重复孔），复用 RD/CV 判据做重复孔 QC。"""
+    payload = _payload()
+    database = get_db()
+    run = database.get_transfection_run(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": f"转染记录不存在：{run_id}"}), 404
+    groups = run.get("groups") or []
+    raw_group_id = payload.get("group_id")
+    if raw_group_id in (None, ""):
+        if len(groups) != 1:
+            raise ValueError("缺少分组 group_id")
+        group_id = int(groups[0]["group_id"])
+    else:
+        try:
+            group_id = int(raw_group_id)
+        except (TypeError, ValueError):
+            raise ValueError("分组 group_id 必须是整数") from None
+    if not any(int(item.get("group_id")) == group_id for item in groups):
+        raise ValueError(f"分组不存在或不属于该转染记录：{group_id}")
+
+    ef_values = _parse_percent_values(
+        payload.get("efficiency_values"), "转染效率 efficiency_values"
+    )
+    vi_values = _parse_percent_values(
+        payload.get("viability_values"), "存活率 viability_values"
+    )
+    if not ef_values and not vi_values:
+        raise ValueError("转染效率与存活率至少填一项")
+
+    measured_at, measured_date = _parse_measurement_time(payload.get("measured_at"))
+    raw_hours = payload.get("hours_after")
+    hours_after = (
+        None
+        if raw_hours in (None, "")
+        else _parse_positive(raw_hours, "转染后小时数 hours_after")
+    )
+    thresholds = functions.thresholds_from_config(
+        database.get_process_configs(on_date=measured_date)
+    )
+    ef_metrics, ef_verdict = _measurement_qc(ef_values, thresholds)
+    vi_metrics, vi_verdict = _measurement_qc(vi_values, thresholds)
+    method = str(payload.get("method") or "").strip()
+    if len(method) > 120:
+        raise ValueError("测量方法不能超过 120 个字符")
+    measurement = database.record_transfection_measurement(
+        run_id=run_id,
+        group_id=group_id,
+        measured_at=measured_at,
+        hours_after=hours_after,
+        efficiency_values=ef_values,
+        viability_values=vi_values,
+        efficiency_metrics=ef_metrics,
+        viability_metrics=vi_metrics,
+        efficiency_verdict=ef_verdict,
+        viability_verdict=vi_verdict,
+        method=method,
+        note=str(payload.get("note") or "").strip(),
+        operator=str(payload.get("operator") or "").strip(),
+    )
+    return jsonify({"ok": True, "measurement": measurement})
+
+
+@app.get("/api/transfection/runs/<int:run_id>/measurements")
+@api_route
+def list_transfection_measurements(run_id: int):
+    """列出一次转染的全部效率/存活率测量。"""
+    database = get_db()
+    run = database.get_transfection_run(run_id)
+    if run is None:
+        return jsonify({"ok": False, "error": f"转染记录不存在：{run_id}"}), 404
+    measurements = database.list_transfection_measurements(run_id)
+    return jsonify(
+        {"ok": True, "count": len(measurements), "measurements": measurements}
+    )
+
+
+# --------------------------------------------------------------------------
+# 转染实验方案（方案列表、导入、计数更新、操作指导表）
+# --------------------------------------------------------------------------
+
+PLAN_FORM_FIELDS = (
+    "name",
+    "planned_at",
+    "cell_line",
+    "operator",
+    "note",
+    "measured_density",
+    "measured_at",
+    "stock_volume_ml",
+    "csv_text",
+) + transfection_plan.PLAN_SETTING_FIELDS
+
+
+def _plan_defaults(on_date=None) -> dict:
+    day = _parse_date(on_date)
+    config = get_db().get_process_configs(prefix="transfection.", on_date=day)
     defaults = transfection.defaults_from_config(config)
+    return {
+        key: defaults.get(key) for key in transfection_plan.PLAN_SETTING_FIELDS
+    }
 
-    merged = dict(defaults)
-    defaults_used: list[str] = []
-    for field in defaults:
-        value = payload.get(field)
-        if value is None or (isinstance(value, str) and not value.strip()):
-            defaults_used.append(field)
-        else:
-            merged[field] = value
-    for field in ("vessels", "cells_per_vessel"):
-        value = payload.get(field)
-        if value is not None and not (isinstance(value, str) and not value.strip()):
-            merged[field] = value
 
-    result = transfection.calculate(merged)
-    result["date"] = on_date.isoformat()
-    result["defaults_used"] = defaults_used
+def _decode_csv_bytes(data: bytes) -> str:
+    if len(data) > 5 * 1024 * 1024:
+        raise ValueError("CSV 文件过大（上限 5 MB）")
+    for encoding in ("utf-8-sig", "gb18030", "utf-8"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("CSV 文件编码无法识别，请另存为 UTF-8 或 GBK 编码后再导入")
+
+
+def _read_uploaded_csv(fallback_text: str = "") -> str:
+    uploaded = request.files.get("file")
+    if uploaded is not None and uploaded.filename:
+        data = uploaded.read()
+        if data:
+            return _decode_csv_bytes(data)
+    return str(fallback_text or "")
+
+
+def _get_computed_plan(plan_id: int):
+    plan = get_db().get_transfection_plan(plan_id)
+    if plan is None:
+        return None
+    return transfection_plan.compute_plan(plan)
+
+
+def _plan_run_groups(computed_plan: dict) -> list[dict]:
+    """把计算后的方案条件转成转染记录的分组（含共转染质粒与细胞调整）。"""
+    groups = []
+    for condition in computed_plan.get("conditions") or []:
+        calc = condition.get("calculation") or {}
+        if calc.get("error"):
+            raise ValueError(
+                f"条件 {condition.get('label') or condition.get('condition_id')} "
+                f"配方错误：{calc['error']}"
+            )
+        standard_recipe = calc.get("recipe")
+        if not standard_recipe:
+            raise ValueError("方案条件缺少可保存的配方")
+        recipe = dict(standard_recipe)
+        recipe["warnings"] = list(calc.get("warnings") or [])
+        plan_calc = dict(calc)
+        plan_calc.pop("recipe", None)
+        recipe["plan_calculation"] = plan_calc
+        total_dna_ug = float(calc.get("dna_ug_per_well_total") or 0.0)
+        total_dna_ul = float(
+            calc.get("dna_stock_volume_ul_per_well_total") or 0.0
+        )
+        inputs = {
+            "plan_id": computed_plan.get("plan_id"),
+            "condition_id": condition.get("condition_id"),
+            "vessel_label": condition.get("label") or condition.get("condition_id"),
+            "vessels": condition.get("wells"),
+            "cells_per_vessel": calc.get("cells_per_well"),
+            "dna_ug_per_vessel": total_dna_ug,
+            "dna_stock_ug_per_ul": (
+                total_dna_ug / total_dna_ul if total_dna_ul else 0.0
+            ),
+            "pei_stock_mg_per_ml": condition.get("pei_stock_mg_per_ml"),
+            "pei_dna_mass_ratio": condition.get("pei_dna_mass_ratio"),
+            "complex_volume_ml": condition.get("complex_volume_ml"),
+            "complex_volume_mode": condition.get("complex_volume_mode"),
+            "dna_diluent_share_percent": condition.get("dna_diluent_share_percent"),
+            "min_pipette_volume_ul": condition.get("min_pipette_volume_ul"),
+            "overage_percent": condition.get("overage_percent"),
+            "target_density": condition.get("target_density"),
+            "measured_density": computed_plan.get("measured_density"),
+            "working_density": calc.get("working_density"),
+            "seeded_volume_ml": condition.get("seeded_volume_ml"),
+            "medium_volume_ml": condition.get("medium_volume_ml"),
+            "adjust_density": condition.get("adjust_density"),
+            "adjustment": calc.get("adjustment"),
+            "cell_stock_volume_ml": calc.get("cell_stock_volume_ml"),
+            "medium_to_add_ml": calc.get("medium_to_add_ml"),
+            "supernatant_removed_ml": calc.get("supernatant_removed_ml"),
+            "host_medium_total_ml": calc.get("host_medium_total_ml"),
+            "plasmids": condition.get("plasmids") or [],
+        }
+        groups.append(
+            {
+                "label": condition.get("label") or condition.get("condition_id"),
+                "inputs": inputs,
+                "recipe": recipe,
+            }
+        )
+    return groups
+
+
+def _commit_plan_to_run(plan_id: int, payload: dict) -> dict:
+    """把方案转成一条转染记录（TRANSFECT 动作 + 快照 + 可选的输出批次）。"""
+    database = get_db()
+    plan_row = database.get_transfection_plan(plan_id)
+    if plan_row is None:
+        raise ValueError(f"转染实验方案不存在：{plan_id}")
+    if plan_row.get("run_id"):
+        raise ValueError(
+            f"方案已保存为转染记录 #{plan_row['run_id']}，不能重复保存"
+        )
+    if plan_row.get("measured_density") is None:
+        raise ValueError("请先录入计数结果并重算，再保存为转染记录")
+    computed = transfection_plan.compute_plan(plan_row)
+    totals = computed.get("totals") or {}
+    if int(totals.get("error_count") or 0) > 0:
+        raise ValueError("方案中仍有配方错误，请先修正后再保存")
+    if float(totals.get("stock_volume_shortfall_ml") or 0) > 0:
+        raise ValueError("细胞悬液需求超过可用量，请先补足或调整条件")
+
+    batch_id = str(payload.get("batch_id") or "").strip()
+    if not batch_id:
+        raise ValueError("缺少来源批次 batch_id")
+    source = database.get_batch(batch_id)
+    if source is None:
+        raise ValueError(f"来源批次不存在：{batch_id}")
+    date = _parse_date(payload.get("date") or plan_row.get("planned_at"))
+    operator = str(payload.get("operator") or "").strip()
+    note = str(payload.get("note") or "").strip()
+    dna_lot = str(payload.get("dna_lot") or "").strip()
+    pei_lot = str(payload.get("pei_lot") or "").strip()
+    if len(dna_lot) > 80 or len(pei_lot) > 80:
+        raise ValueError("试剂批号不能超过 80 个字符")
+    create_output = _payload_bool(payload.get("create_output"), True)
+    output_batch_id = None
+    if create_output:
+        if source.get("passage") is None:
+            raise ValueError(
+                "来源批次缺少代次，无法生成转染后批次；可关闭「转染后建立新批次」"
+            )
+        output_batch_id = database.generate_batch_id(
+            source["cell_line"],
+            source["passage"],
+            on_date=date,
+            culture_type="TX",
+            operator=operator,
+        )
+    groups = _plan_run_groups(computed)
+    if not groups:
+        raise ValueError("方案没有可保存的条件")
+    vessel_label = str(computed.get("name") or "转染方案")
+    config_snapshot = {
+        "source": "transfection_plan",
+        "plan_id": plan_id,
+        "plan_name": computed.get("name"),
+        "planned_at": computed.get("planned_at"),
+        "measured_density": computed.get("measured_density"),
+        "measured_at": computed.get("measured_at"),
+        "settings": computed.get("settings"),
+    }
+    record = database.record_transfection(
+        batch_id=batch_id,
+        output_batch_id=output_batch_id,
+        vessel_label=vessel_label,
+        performed_at=date,
+        operator=operator,
+        note=note,
+        action_note=f"转染方案 {vessel_label}，{len(groups)} 组",
+        dna_lot=dna_lot,
+        pei_lot=pei_lot,
+        config_snapshot=config_snapshot,
+        groups=groups,
+        plan_id=plan_id,
+    )
+    run = database.get_transfection_run(record["run_id"])
+    run["batch"] = source
+    if output_batch_id:
+        run["output_batch"] = database.get_batch(output_batch_id)
+    plan_after = database.get_transfection_plan(plan_id)
+    return {
+        "recorded": True,
+        "run": run,
+        "plan": (
+            transfection_plan.compute_plan(plan_after) if plan_after else None
+        ),
+        **record,
+    }
+
+
+@app.get("/transfection/plans")
+def transfection_plan_list_page():
+    database = get_db()
+    try:
+        defaults = _plan_defaults(dt.date.today())
+    except ValueError:
+        defaults = dict(transfection_plan.PLAN_DEFAULT_SETTINGS)
+    return transfection_plan_page.render_list(
+        database.list_transfection_plans(limit=200), defaults
+    )
+
+
+@app.post("/transfection/plans/import")
+def transfection_plan_import_page():
+    form_payload = {key: request.form.get(key, "") for key in PLAN_FORM_FIELDS}
+    try:
+        form_payload["csv_text"] = _read_uploaded_csv(
+            form_payload.get("csv_text", "")
+        )
+        defaults = _plan_defaults(form_payload.get("planned_at") or None)
+        plan = transfection_plan.build_plan(form_payload, defaults)
+        database = get_db()
+        result = database.create_transfection_plan(
+            name=plan["name"],
+            planned_at=plan["planned_at"],
+            cell_line=plan["cell_line"],
+            operator=plan["operator"],
+            note=plan["note"],
+            measured_density=plan["measured_density"],
+            measured_at=plan["measured_at"],
+            stock_volume_ml=plan["stock_volume_ml"],
+            settings=plan["settings"],
+            conditions=plan["conditions"],
+        )
+        return redirect(
+            url_for(
+                "transfection_plan_detail_page",
+                plan_id=result["plan_id"],
+                saved=1,
+            )
+        )
+    except ValueError as exc:
+        database = get_db()
+        try:
+            defaults = _plan_defaults(form_payload.get("planned_at") or None)
+        except ValueError:
+            defaults = dict(transfection_plan.PLAN_DEFAULT_SETTINGS)
+        return (
+            transfection_plan_page.render_list(
+                database.list_transfection_plans(limit=200),
+                defaults,
+                error=str(exc),
+                form=form_payload,
+            ),
+            400,
+        )
+
+
+@app.get("/transfection/plans/<int:plan_id>")
+def transfection_plan_detail_page(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    message = None
+    if request.args.get("saved"):
+        message = "方案已创建"
+    elif request.args.get("updated"):
+        message = "已更新计数并重算"
+    elif request.args.get("reimported"):
+        message = "已替换条件并重算"
+    elif request.args.get("recorded"):
+        message = f'已保存为转染记录 #{plan.get("run_id")}'
+    batches = get_db().list_batches(limit=200)
+    return transfection_plan_page.render_detail(
+        plan, message=message, batches=batches
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/update")
+def transfection_plan_update_page(plan_id: int):
+    database = get_db()
+    plan_row = database.get_transfection_plan(plan_id)
+    if plan_row is None:
+        abort(404, description="转染实验方案不存在")
+    if plan_row.get("run_id"):
+        return (
+            transfection_plan_page.render_detail(
+                transfection_plan.compute_plan(plan_row),
+                error="方案已保存为转染记录，不能再修改",
+                batches=database.list_batches(limit=200),
+            ),
+            400,
+        )
+    payload = {
+        key: request.form.get(key, "")
+        for key in ("measured_density", "measured_at", "stock_volume_ml", "note")
+        if key in request.form
+    }
+    try:
+        fields = transfection_plan.normalize_plan_update(payload)
+        database.update_transfection_plan(plan_id, fields)
+    except ValueError as exc:
+        return (
+            transfection_plan_page.render_detail(
+                transfection_plan.compute_plan(plan_row),
+                error=str(exc),
+                batches=database.list_batches(limit=200),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_plan_detail_page", plan_id=plan_id, updated=1)
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/import")
+def transfection_plan_reimport_page(plan_id: int):
+    database = get_db()
+    plan_row = database.get_transfection_plan(plan_id)
+    if plan_row is None:
+        abort(404, description="转染实验方案不存在")
+    if plan_row.get("run_id"):
+        return (
+            transfection_plan_page.render_detail(
+                transfection_plan.compute_plan(plan_row),
+                error="方案已保存为转染记录，不能再修改",
+                batches=database.list_batches(limit=200),
+            ),
+            400,
+        )
+    try:
+        csv_text = _read_uploaded_csv(request.form.get("csv_text", ""))
+        conditions = transfection_plan.parse_conditions_csv(
+            csv_text, plan_row["settings"], plan_row.get("cell_line") or ""
+        )
+        database.update_transfection_plan(plan_id, {"conditions": conditions})
+    except ValueError as exc:
+        return (
+            transfection_plan_page.render_detail(
+                transfection_plan.compute_plan(plan_row),
+                error=str(exc),
+                batches=database.list_batches(limit=200),
+            ),
+            400,
+        )
+    return redirect(
+        url_for(
+            "transfection_plan_detail_page", plan_id=plan_id, reimported=1
+        )
+    )
+
+
+@app.get("/transfection/plans/<int:plan_id>/sheet")
+def transfection_plan_sheet_page(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    return transfection_plan_page.render_sheet(plan)
+
+
+@app.post("/transfection/plans/<int:plan_id>/run")
+def transfection_plan_run_page(plan_id: int):
+    database = get_db()
+    plan_row = database.get_transfection_plan(plan_id)
+    if plan_row is None:
+        abort(404, description="转染实验方案不存在")
+    payload = {
+        key: request.form.get(key, "")
+        for key in (
+            "batch_id",
+            "date",
+            "operator",
+            "note",
+            "dna_lot",
+            "pei_lot",
+            "create_output",
+        )
+    }
+    try:
+        _commit_plan_to_run(plan_id, payload)
+    except ValueError as exc:
+        plan = _get_computed_plan(plan_id)
+        return (
+            transfection_plan_page.render_detail(
+                plan,
+                error=str(exc),
+                batches=database.list_batches(limit=200),
+            ),
+            400,
+        )
+    return redirect(
+        url_for(
+            "transfection_plan_detail_page", plan_id=plan_id, recorded=1
+        )
+    )
+
+
+@app.get("/api/transfection/plans")
+@api_route
+def list_transfection_plans():
+    try:
+        limit = int(request.args.get("limit", 50))
+    except ValueError:
+        raise ValueError("limit 必须是整数") from None
+    plans = get_db().list_transfection_plans(limit=max(1, min(limit, 200)))
+    return jsonify({"ok": True, "count": len(plans), "plans": plans})
+
+
+@app.get("/api/transfection/plans/import-template.csv")
+def transfection_plan_template():
+    data = transfection_plan.template_csv().encode("utf-8-sig")
+    return send_file(
+        io.BytesIO(data),
+        mimetype="text/csv; charset=utf-8",
+        as_attachment=True,
+        download_name="transfection-plan-template.csv",
+        max_age=0,
+    )
+
+
+@app.post("/api/transfection/plans")
+@api_route
+def create_transfection_plan():
+    payload = _payload()
+    defaults = _plan_defaults(payload.get("planned_at") or payload.get("date"))
+    plan = transfection_plan.build_plan(payload, defaults)
+    database = get_db()
+    result = database.create_transfection_plan(
+        name=plan["name"],
+        planned_at=plan["planned_at"],
+        cell_line=plan["cell_line"],
+        operator=plan["operator"],
+        note=plan["note"],
+        measured_density=plan["measured_density"],
+        measured_at=plan["measured_at"],
+        stock_volume_ml=plan["stock_volume_ml"],
+        settings=plan["settings"],
+        conditions=plan["conditions"],
+    )
+    computed = database.get_transfection_plan(result["plan_id"])
+    return jsonify(
+        {
+            "ok": True,
+            "plan_id": result["plan_id"],
+            "plan": transfection_plan.compute_plan(computed) if computed else None,
+        }
+    )
+
+
+@app.get("/api/transfection/plans/<int:plan_id>")
+@api_route
+def get_transfection_plan(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    return jsonify({"ok": True, "plan": plan})
+
+
+@app.patch("/api/transfection/plans/<int:plan_id>")
+@api_route
+def update_transfection_plan(plan_id: int):
+    payload = _payload()
+    database = get_db()
+    plan_row = database.get_transfection_plan(plan_id)
+    if plan_row is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    if plan_row.get("run_id"):
+        raise ValueError("方案已保存为转染记录，不能再修改")
+    fields = transfection_plan.normalize_plan_update(payload)
+    csv_text = str(payload.get("csv_text") or "")
+    if csv_text.strip():
+        fields["conditions"] = transfection_plan.parse_conditions_csv(
+            csv_text, plan_row["settings"], plan_row.get("cell_line") or ""
+        )
+    if not fields:
+        raise ValueError("没有可更新的字段")
+    updated = database.update_transfection_plan(plan_id, fields)
+    if updated is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    return jsonify({"ok": True, "plan": transfection_plan.compute_plan(updated)})
+
+
+@app.post("/api/transfection/plans/<int:plan_id>/run")
+@api_route
+def commit_transfection_plan(plan_id: int):
+    """把方案保存为转染记录（需要已录入计数结果）。"""
+    database = get_db()
+    if database.get_transfection_plan(plan_id) is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    result = _commit_plan_to_run(plan_id, _payload())
     return jsonify({"ok": True, **result})
+
+
+@app.get("/api/transfection/plans/<int:plan_id>/export.csv")
+@api_route
+def export_transfection_plan_csv(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    data = transfection_plan_export.csv_bytes(plan)
+    return send_file(
+        io.BytesIO(data),
+        mimetype="text/csv; charset=utf-8",
+        as_attachment=True,
+        download_name=f"transfection-plan-{plan_id}.csv",
+        max_age=0,
+    )
+
+
+@app.get("/api/transfection/plans/<int:plan_id>/export.xlsx")
+@api_route
+def export_transfection_plan_xlsx(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    data = transfection_plan_export.xlsx_bytes(plan)
+    return send_file(
+        io.BytesIO(data),
+        mimetype=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+        as_attachment=True,
+        download_name=f"transfection-plan-{plan_id}.xlsx",
+        max_age=0,
+    )
 
 
 # --------------------------------------------------------------------------
@@ -1739,6 +2703,9 @@ EDITABLE_CONFIG_KEYS = tuple(
         "transfection.pei_stock_mg_per_ml",
         "transfection.pei_dna_mass_ratio",
         "transfection.complex_volume_ml",
+        "transfection.complex_volume_mode",
+        "transfection.dna_diluent_share_percent",
+        "transfection.min_pipette_volume_ul",
         "transfection.overage_percent",
     ]
 )

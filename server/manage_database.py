@@ -30,7 +30,7 @@ import transfection
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
 
 DDL = """
 CREATE TABLE IF NOT EXISTS batch(
@@ -139,12 +139,86 @@ CREATE TABLE IF NOT EXISTS growth_measurement(
     created_at     TEXT NOT NULL
 );
 
+-- 一次转染：TRANSFECT 动作 + 配方快照 + 来源/输出批次
+CREATE TABLE IF NOT EXISTS transfection_run(
+    run_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id       INTEGER NOT NULL,
+    batch_id        TEXT NOT NULL,
+    output_batch_id TEXT,
+    vessel_label    TEXT DEFAULT '',
+    performed_at    TEXT NOT NULL,
+    operator        TEXT DEFAULT '',
+    note            TEXT DEFAULT '',
+    dna_lot         TEXT DEFAULT '',
+    pei_lot         TEXT DEFAULT '',
+    config_json     TEXT DEFAULT '{}',
+    created_at      TEXT NOT NULL
+);
+
+-- 转染分组：一板多组时每组一行；单组也写一行，保证读取路径一致
+CREATE TABLE IF NOT EXISTS transfection_group(
+    group_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id      INTEGER NOT NULL,
+    label       TEXT DEFAULT '',
+    inputs_json TEXT NOT NULL,
+    recipe_json TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+
+-- 转染后读数：每组可多次记录效率/存活率，可带多个重复孔
+CREATE TABLE IF NOT EXISTS transfection_measurement(
+    measurement_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id                 INTEGER NOT NULL,
+    group_id               INTEGER NOT NULL,
+    measured_at            TEXT NOT NULL,
+    hours_after            REAL,
+    efficiency_values_json TEXT DEFAULT '[]',
+    viability_values_json  TEXT DEFAULT '[]',
+    efficiency_avg         REAL,
+    viability_avg          REAL,
+    efficiency_rd          REAL,
+    efficiency_cv          REAL,
+    viability_rd           REAL,
+    viability_cv           REAL,
+    efficiency_verdict     TEXT DEFAULT '',
+    viability_verdict      TEXT DEFAULT '',
+    method                 TEXT DEFAULT '',
+    note                   TEXT DEFAULT '',
+    operator               TEXT DEFAULT '',
+    created_at             TEXT NOT NULL
+);
+
+-- 转染实验方案：转染前可反复修改计数/稀释条件，执行后再转为转染记录
+CREATE TABLE IF NOT EXISTS transfection_plan(
+    plan_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name             TEXT NOT NULL,
+    planned_at       TEXT NOT NULL,
+    cell_line        TEXT DEFAULT '',
+    operator         TEXT DEFAULT '',
+    note             TEXT DEFAULT '',
+    measured_density REAL,
+    measured_at      TEXT,
+    stock_volume_ml  REAL,
+    settings_json    TEXT DEFAULT '{}',
+    conditions_json  TEXT DEFAULT '[]',
+    run_id           INTEGER,
+    status           TEXT DEFAULT 'PLANNED',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_action_date ON action(action_date);
 CREATE INDEX IF NOT EXISTS idx_action_batch_batch ON action_batch(batch_id);
 CREATE INDEX IF NOT EXISTS idx_count_batch ON count_record(batch_id);
 CREATE INDEX IF NOT EXISTS idx_passage_bottle_batch ON passage_bottle(batch_id);
 CREATE INDEX IF NOT EXISTS idx_growth_arm_experiment ON growth_arm(experiment_id);
 CREATE INDEX IF NOT EXISTS idx_growth_measurement_experiment ON growth_measurement(experiment_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_run_batch ON transfection_run(batch_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_run_output ON transfection_run(output_batch_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_group_run ON transfection_group(run_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_measurement_run ON transfection_measurement(run_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_measurement_group ON transfection_measurement(group_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_plan_date ON transfection_plan(planned_at);
 """
 
 LEGACY_TABLES = ("cells_details", "match_details", "experiments_details", "cell_status")
@@ -1009,6 +1083,430 @@ class Database:
                 ),
             )
         return action_id
+
+    # ---------- 转染记录 ----------
+
+    def _transfection_run_dict(
+        self, row, conn, *, include_recipes: bool = True
+    ) -> dict:
+        """把 transfection_run 行与分组转成接口结构。"""
+        item = dict(row)
+        item["config"] = json.loads(item.pop("config_json") or "{}")
+        group_rows = conn.execute(
+            "SELECT group_id, label, inputs_json, recipe_json, created_at "
+            "FROM transfection_group WHERE run_id = ? ORDER BY group_id",
+            (item["run_id"],),
+        ).fetchall()
+        groups = []
+        for group_row in group_rows:
+            group = dict(group_row)
+            group["inputs"] = json.loads(group.pop("inputs_json") or "{}")
+            recipe = json.loads(group.pop("recipe_json") or "{}")
+            group["recipe"] = recipe if include_recipes else {}
+            groups.append(group)
+        item["groups"] = groups
+        return item
+
+    def record_transfection(
+        self,
+        *,
+        batch_id: str,
+        output_batch_id: str | None = None,
+        vessel_label: str = "",
+        performed_at=None,
+        operator: str = "",
+        note: str = "",
+        action_note: str | None = None,
+        dna_lot: str = "",
+        pei_lot: str = "",
+        config_snapshot: dict | None = None,
+        groups: list[dict] | None = None,
+        plan_id: int | None = None,
+    ) -> dict:
+        """保存一次转染：TRANSFECT 动作 + 可选输出批次 + 配方快照。
+
+        与传代一样，动作、批次和配方在同一个事务里写入。来源批次不被消耗；
+        只有显式给出 ``output_batch_id`` 时才创建输出批次并写入 OUTPUT 边。
+        """
+        if not groups:
+            raise ValueError("转染记录至少需要一组配方")
+        source = self.get_batch(batch_id)
+        if source is None:
+            raise ValueError(f"来源批次不存在：{batch_id}")
+        if output_batch_id and source.get("passage") is None:
+            raise ValueError("来源批次缺少代次，无法生成转染后批次")
+
+        day = _to_date(performed_at).isoformat()
+        summary_groups = []
+        for group in groups:
+            inputs = group.get("inputs") or {}
+            summary_groups.append(
+                {
+                    "label": group.get("label", ""),
+                    "vessels": inputs.get("vessels"),
+                    "dna_ug_per_vessel": inputs.get("dna_ug_per_vessel"),
+                    "complex_volume_ml": inputs.get("complex_volume_ml"),
+                }
+            )
+        params = {
+            "run": True,
+            "vessel_label": vessel_label,
+            "group_count": len(groups),
+            "groups": summary_groups,
+            "dna_lot": dna_lot,
+            "pei_lot": pei_lot,
+        }
+
+        with self.tx() as conn:
+            if output_batch_id:
+                conn.execute(
+                    "INSERT INTO batch(batch_id, cell_line, passage, status, note, created_at) "
+                    "VALUES (?, ?, ?, 'ACTIVE', ?, ?)",
+                    (
+                        output_batch_id,
+                        source["cell_line"],
+                        source.get("passage"),
+                        f"转染自 {batch_id}",
+                        _now(),
+                    ),
+                )
+            cursor = conn.execute(
+                "INSERT INTO action(type, action_date, operator, note, params_json, created_at) "
+                "VALUES ('TRANSFECT', ?, ?, ?, ?, ?)",
+                (
+                    day,
+                    operator,
+                    action_note if action_note is not None else note,
+                    json.dumps(params, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+            action_id = cursor.lastrowid
+            conn.execute(
+                "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                "VALUES (?, ?, 'INPUT')",
+                (action_id, batch_id),
+            )
+            if output_batch_id:
+                conn.execute(
+                    "INSERT OR IGNORE INTO action_batch(action_id, batch_id, role) "
+                    "VALUES (?, ?, 'OUTPUT')",
+                    (action_id, output_batch_id),
+                )
+            cursor = conn.execute(
+                "INSERT INTO transfection_run("
+                " action_id, batch_id, output_batch_id, vessel_label, performed_at,"
+                " operator, note, dna_lot, pei_lot, config_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    action_id,
+                    batch_id,
+                    output_batch_id,
+                    vessel_label,
+                    day,
+                    operator,
+                    note,
+                    dna_lot,
+                    pei_lot,
+                    json.dumps(config_snapshot or {}, ensure_ascii=False),
+                    _now(),
+                ),
+            )
+            run_id = cursor.lastrowid
+            for group in groups:
+                conn.execute(
+                    "INSERT INTO transfection_group("
+                    " run_id, label, inputs_json, recipe_json, created_at) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        run_id,
+                        group.get("label", ""),
+                        json.dumps(group.get("inputs") or {}, ensure_ascii=False),
+                        json.dumps(group.get("recipe") or {}, ensure_ascii=False),
+                        _now(),
+                    ),
+                )
+            if plan_id is not None:
+                updated = conn.execute(
+                    "UPDATE transfection_plan SET run_id = ?, status = 'RECORDED', "
+                    "updated_at = ? WHERE plan_id = ? AND run_id IS NULL",
+                    (run_id, _now(), int(plan_id)),
+                )
+                if updated.rowcount == 0:
+                    raise ValueError(f"转染实验方案不存在或已保存：{plan_id}")
+        return {
+            "run_id": run_id,
+            "action_id": action_id,
+            "output_batch_id": output_batch_id or None,
+        }
+
+    def list_transfection_runs(
+        self, batch_id: str | None = None, limit: int = 50
+    ) -> list[dict]:
+        """转染记录摘要；给 batch_id 时匹配来源或输出批次。"""
+        sql = (
+            "SELECT r.*, b.cell_line AS batch_cell_line, "
+            "       b.passage AS batch_passage "
+            "FROM transfection_run r "
+            "LEFT JOIN batch b ON b.batch_id = r.batch_id"
+        )
+        params: list = []
+        if batch_id:
+            sql += " WHERE r.batch_id = ? OR r.output_batch_id = ?"
+            params.extend([batch_id, batch_id])
+        sql += " ORDER BY r.run_id DESC LIMIT ?"
+        params.append(int(limit))
+        with self.read() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [
+                self._transfection_run_dict(row, conn, include_recipes=False)
+                for row in rows
+            ]
+
+    def get_transfection_run(self, run_id: int) -> dict | None:
+        """单条转染记录（含每组完整配方快照）。"""
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT r.*, b.cell_line AS batch_cell_line, "
+                "       b.passage AS batch_passage "
+                "FROM transfection_run r "
+                "LEFT JOIN batch b ON b.batch_id = r.batch_id "
+                "WHERE r.run_id = ?",
+                (int(run_id),),
+            ).fetchone()
+            if row is None:
+                return None
+            return self._transfection_run_dict(row, conn, include_recipes=True)
+
+    def _transfection_measurement_dict(self, row) -> dict:
+        item = dict(row)
+        item["efficiency_values"] = json.loads(
+            item.pop("efficiency_values_json") or "[]"
+        )
+        item["viability_values"] = json.loads(
+            item.pop("viability_values_json") or "[]"
+        )
+        return item
+
+    def record_transfection_measurement(
+        self,
+        *,
+        run_id: int,
+        group_id: int,
+        measured_at,
+        hours_after=None,
+        efficiency_values=(),
+        viability_values=(),
+        efficiency_metrics: dict | None = None,
+        viability_metrics: dict | None = None,
+        efficiency_verdict: str = "",
+        viability_verdict: str = "",
+        method: str = "",
+        note: str = "",
+        operator: str = "",
+    ) -> dict:
+        """记录一次转染后读数；效率与存活率至少填一项。"""
+        ef_values = [float(value) for value in (efficiency_values or [])]
+        vi_values = [float(value) for value in (viability_values or [])]
+        if not ef_values and not vi_values:
+            raise ValueError("效率与存活率至少填一项")
+        with self.read() as conn:
+            run = conn.execute(
+                "SELECT run_id FROM transfection_run WHERE run_id = ?",
+                (int(run_id),),
+            ).fetchone()
+            group = conn.execute(
+                "SELECT group_id FROM transfection_group "
+                "WHERE group_id = ? AND run_id = ?",
+                (int(group_id), int(run_id)),
+            ).fetchone()
+        if run is None:
+            raise ValueError(f"转染记录不存在：{run_id}")
+        if group is None:
+            raise ValueError(f"分组不存在或不属于该转染记录：{group_id}")
+
+        ef_metrics = efficiency_metrics or {}
+        vi_metrics = viability_metrics or {}
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO transfection_measurement("
+                " run_id, group_id, measured_at, hours_after,"
+                " efficiency_values_json, viability_values_json,"
+                " efficiency_avg, viability_avg, efficiency_rd, viability_rd,"
+                " efficiency_cv, viability_cv, efficiency_verdict, viability_verdict,"
+                " method, note, operator, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(run_id),
+                    int(group_id),
+                    measured_at,
+                    hours_after,
+                    json.dumps(ef_values, ensure_ascii=False),
+                    json.dumps(vi_values, ensure_ascii=False),
+                    ef_metrics.get("avg"),
+                    vi_metrics.get("avg"),
+                    ef_metrics.get("rd"),
+                    vi_metrics.get("rd"),
+                    ef_metrics.get("cv"),
+                    vi_metrics.get("cv"),
+                    efficiency_verdict,
+                    viability_verdict,
+                    method,
+                    note,
+                    operator,
+                    _now(),
+                ),
+            )
+            measurement_id = cursor.lastrowid
+        measurement = self.get_transfection_measurement(measurement_id)
+        if measurement is None:
+            raise RuntimeError("转染测量写入后读取失败")
+        return measurement
+
+    def get_transfection_measurement(self, measurement_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT m.*, g.label AS group_label "
+                "FROM transfection_measurement m "
+                "LEFT JOIN transfection_group g ON g.group_id = m.group_id "
+                "WHERE m.measurement_id = ?",
+                (int(measurement_id),),
+            ).fetchone()
+        return self._transfection_measurement_dict(row) if row is not None else None
+
+    def list_transfection_measurements(self, run_id: int) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT m.*, g.label AS group_label "
+                "FROM transfection_measurement m "
+                "LEFT JOIN transfection_group g ON g.group_id = m.group_id "
+                "WHERE m.run_id = ? ORDER BY m.measurement_id",
+                (int(run_id),),
+            ).fetchall()
+        return [self._transfection_measurement_dict(row) for row in rows]
+
+    # ---------- 转染实验方案 ----------
+
+    def _transfection_plan_dict(self, row) -> dict:
+        item = dict(row)
+        item["settings"] = json.loads(item.pop("settings_json") or "{}")
+        item["conditions"] = json.loads(item.pop("conditions_json") or "[]")
+        return item
+
+    def create_transfection_plan(
+        self,
+        *,
+        name: str,
+        planned_at: str,
+        cell_line: str,
+        operator: str = "",
+        note: str = "",
+        measured_density=None,
+        measured_at=None,
+        stock_volume_ml=None,
+        settings: dict | None = None,
+        conditions: list[dict] | None = None,
+    ) -> dict:
+        now = _now()
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO transfection_plan("
+                " name, planned_at, cell_line, operator, note, measured_density,"
+                " measured_at, stock_volume_ml, settings_json, conditions_json,"
+                " status, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?)",
+                (
+                    name,
+                    planned_at,
+                    cell_line,
+                    operator,
+                    note,
+                    measured_density,
+                    measured_at,
+                    stock_volume_ml,
+                    json.dumps(settings or {}, ensure_ascii=False),
+                    json.dumps(conditions or [], ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+            plan_id = cursor.lastrowid
+        return {"plan_id": plan_id}
+
+    def list_transfection_plans(self, limit: int = 100) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT plan_id, name, planned_at, cell_line, operator, note,"
+                " measured_density, measured_at, stock_volume_ml, settings_json,"
+                " conditions_json, run_id, status, created_at, updated_at "
+                "FROM transfection_plan ORDER BY plan_id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        plans = []
+        for row in rows:
+            item = dict(row)
+            conditions = json.loads(item.pop("conditions_json") or "[]")
+            item["settings"] = json.loads(item.pop("settings_json") or "{}")
+            item["condition_count"] = len(conditions)
+            item["plasmid_count"] = sum(
+                len(condition.get("plasmids") or []) for condition in conditions
+            )
+            plans.append(item)
+        return plans
+
+    def get_transfection_plan(self, plan_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM transfection_plan WHERE plan_id = ?",
+                (int(plan_id),),
+            ).fetchone()
+        return self._transfection_plan_dict(row) if row is not None else None
+
+    def update_transfection_plan(self, plan_id: int, fields: dict) -> dict | None:
+        """更新方案元数据或计数结果；settings/conditions 允许整体替换。"""
+        allowed = {
+            "name",
+            "planned_at",
+            "cell_line",
+            "operator",
+            "note",
+            "measured_density",
+            "measured_at",
+            "stock_volume_ml",
+            "run_id",
+            "status",
+        }
+        clauses: list[str] = []
+        values: list = []
+        for key, value in fields.items():
+            if key in ("settings", "conditions"):
+                clauses.append(f"{key}_json = ?")
+                values.append(json.dumps(value or {}, ensure_ascii=False))
+            elif key in allowed:
+                clauses.append(f"{key} = ?")
+                values.append(value)
+            else:
+                raise ValueError(f"未知的方案字段：{key}")
+        if not clauses:
+            return self.get_transfection_plan(plan_id)
+        clauses.append("updated_at = ?")
+        values.append(_now())
+        values.append(int(plan_id))
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "UPDATE transfection_plan SET " + ", ".join(clauses) + " WHERE plan_id = ?",
+                values,
+            )
+            if cursor.rowcount == 0:
+                return None
+        return self.get_transfection_plan(plan_id)
+
+    def mark_transfection_plan_recorded(
+        self, plan_id: int, run_id: int
+    ) -> dict | None:
+        return self.update_transfection_plan(
+            plan_id, {"run_id": int(run_id), "status": "RECORDED"}
+        )
 
     # ---------- 生长实验 ----------
 

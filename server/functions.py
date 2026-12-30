@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import datetime
+import io
 import math
 import random
 import string
@@ -459,12 +460,8 @@ def label_lines(content: dict) -> list[str]:
     return [head, batch_id, recipe]
 
 
-def create_label(content: dict, conf: dict) -> str:
-    """按设备配置绘制 1 bit BMP 标签，返回文件路径。
-
-    content: cell_line / passage / batch_id / mix_type / volume / additive
-    conf:    config.toml 中的 [label] 段
-    """
+def _label_image(lines: list[str], conf: dict):
+    """按设备配置把若干行文字画成 1 bit 标签图。"""
     dpi = int(conf.get("dpi", 300))
     width = mm_to_px(float(conf.get("width_mm", 20.0)), dpi)
     height = mm_to_px(float(conf.get("height_mm", 10.0)), dpi)
@@ -477,7 +474,6 @@ def create_label(content: dict, conf: dict) -> str:
     x = int(conf.get("margin_x", 10))
     y = int(conf.get("margin_y", 10))
     line_height = int(conf.get("line_height", 30))
-    lines = label_lines(content)
     font = _fit_font(
         draw,
         lines,
@@ -488,6 +484,26 @@ def create_label(content: dict, conf: dict) -> str:
     for index, line in enumerate(lines):
         if line:
             draw.text((x, y + index * line_height), line, fill=0, font=font)
+    return image
+
+
+def label_bmp(lines: list[str], conf: dict) -> bytes:
+    """把若干行文字画成 BMP 字节串（用于按需下载，不落盘）。"""
+    image = _label_image(lines, conf)
+    dpi = int(conf.get("dpi", 300))
+    buffer = io.BytesIO()
+    image.save(buffer, format="BMP", dpi=(dpi, dpi))
+    return buffer.getvalue()
+
+
+def create_label(content: dict, conf: dict) -> str:
+    """按设备配置绘制 1 bit BMP 标签，返回文件路径。
+
+    content: cell_line / passage / batch_id / mix_type / volume / additive
+    conf:    config.toml 中的 [label] 段
+    """
+    dpi = int(conf.get("dpi", 300))
+    image = _label_image(label_lines(content), conf)
 
     out_dir = Path(conf.get("out_dir") or "output/labels")
     if not out_dir.is_absolute():

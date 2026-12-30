@@ -23,9 +23,10 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 - **未通过计数复核**：Warning / Error 不再直接出标签，而是按「父批次 + 计数日期」暂存到 `/tmp`；累计 3 次后可跨实验统计，按「合并均值 95% 置信区间 + RD/CV」双判据给出结论，可用时记为 `STATISTICAL_REVIEW`，原始尝试随记录一起留档
 - **一次传代多瓶**：同一种子批次可在一次分装中产生多瓶，每瓶有自己的条件、目标密度/体积、配方和标签，批次谱系里仍是一个 SPLIT 动作
 - **生长实验**：一个实验可包含多个瓶/条件，数周内每天可多次记录密度；Warning/Error 照常保存并标记；曲线数据与绘图接缝见 [docs/growth-experiment.md](docs/growth-experiment.md) 与 [docs/growth-plot-interface.md](docs/growth-plot-interface.md)
-- **转染 DNA/PEI 计算**：按 SOP 配置的母液浓度与质量比，算出每孔/总量的 DNA、PEI、稀释液体积，支持损耗余量；只算不写，进入批次谱系要等完整转染流程（文档 [docs/transfection-calculator.md](docs/transfection-calculator.md)）
+- **转染 DNA/PEI 计算与记录**：按 SOP 配置的母液浓度与质量比，算出每孔/总量的 DNA、PEI、稀释液体积，支持损耗余量、双管分液、板型预设、移液下限与预稀释建议、一板多组；计算只算不写，可显式保存为转染记录（`TRANSFECT` 动作、配方快照、可选转染后批次）；记录效率/存活率（重复孔 RD/CV 判定），并生成可打印操作卡与 DNA/PEI 管标签（文档 [docs/transfection-calculator.md](docs/transfection-calculator.md)）
+- **转染实验方案**：长表 CSV 批量导入（同一条件多行 = 共转染多质粒）；转染前计数后逐条件决定稀释/浓缩，按每 10⁶ 细胞剂量计算实际 DNA；独立 Web 操作指导表（A4 每页 6 个条件框、自动分页）；导出 CSV/XLSX；执行后可保存为转染记录（文档 [docs/transfection-plan.md](docs/transfection-plan.md)）
 - **标签自动适配**：批次号过长时自动缩小字号，不会被裁掉
-- **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE 同一套结构（目前只有传代在用）
+- **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE／TRANSFECT 同一套结构（传代与转染记录在用）
 - **细胞用途 → 目标密度**：按「对数期范围 / 期望密度 / 间隔」规划 C2；页面与接口已就绪，算法待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明 [docs/density-module.md](docs/density-module.md)）
 
 ## 快速开始
@@ -153,6 +154,21 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 | GET | `/api/growth/experiments/<id>/series` | 生长曲线数据（可过滤 Warning/Error） |
 | GET | `/api/growth/experiments/<id>/plot.png` | 生长曲线 PNG（绘图接口未接入时 501） |
 | POST | `/api/density/plan` | 细胞用途 → 目标密度（算法未接入时返回 501） |
+| GET | `/api/transfection/defaults` | 转染 SOP 默认值与板型预设（只读） |
+| POST | `/api/transfection/calc` | 只算转染用量（不写库；支持预设、双管分液、一板多组） |
+| POST/GET | `/api/transfection/runs` | 保存转染记录 / 列表（`TRANSFECT` 动作 + 配方快照 + 可选输出批次） |
+| GET | `/api/transfection/runs/<id>` | 单条转染记录详情（含每组配方快照） |
+| POST/GET | `/api/transfection/runs/<id>/measurements` | 记录 / 查看转染效率与存活率（可带重复孔与 RD/CV 判定） |
+| GET | `/api/transfection/runs/<id>/card` | 可打印的转染操作卡（HTML） |
+| GET | `/api/transfection/runs/<id>/labels/<group>/<dna\|pei>` | DNA/PEI 管标签（BMP，`?download=1` 走附件） |
+| GET | `/transfection/plans` | 转染实验方案页面（批量导入表单） |
+| GET | `/transfection/plans/<id>` | 方案详情（计数更新、稀释/浓缩、保存为转染记录） |
+| GET | `/transfection/plans/<id>/sheet` | A4 操作指导表（每页 6 个条件框） |
+| GET/POST | `/api/transfection/plans` | 方案列表 / JSON 创建（`csv_text`） |
+| GET/PATCH | `/api/transfection/plans/<id>` | 方案详情 / 更新计数或条件 |
+| POST | `/api/transfection/plans/<id>/run` | 方案保存为转染记录 |
+| GET | `/api/transfection/plans/import-template.csv` | 长表 CSV 导入模板 |
+| GET | `/api/transfection/plans/<id>/export.csv`、`export.xlsx` | 导出方案元数据与明细 |
 | GET | `/api/label/<name>` | 标签 BMP（`?download=1` 走附件） |
 | GET | `/api/preview/<name>` | 标签 PNG（界面预览用） |
 | GET/POST | `/settings` | 工艺设置页（手机可用） |

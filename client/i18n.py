@@ -130,10 +130,11 @@ EN: dict[str, str] = {
     ),
     # 转染 DNA/PEI
     "转染用量": "Transfection",
-    "按当前 SOP 计算每孔与总量的 DNA、PEI 和稀释液体积；只计算，不写入转染记录。默认值来自工艺设置。": (
+    "按当前 SOP 计算每孔与总量的 DNA、PEI 和稀释液体积；计算本身不写入记录，需要时在下方显式保存。默认值来自工艺设置。": (
         "Calculate DNA, PEI and diluent volumes per vessel and in total "
-        "according to the current SOP. Calculation only; no transfection record is written. "
-        "Defaults come from protocol settings."
+        "according to the current SOP. Calculation itself writes nothing; "
+        "use the explicit save section below to record it. Defaults come from "
+        "protocol settings."
     ),
     "容器/板型": "Vessel/format",
     "孔/皿数量": "Number of wells/dishes",
@@ -168,10 +169,96 @@ EN: dict[str, str] = {
     "余量": "overage",
     "相当于": "for",
     "只计算，未写入记录": "Calculated only; nothing recorded",
+    "已保存为转染记录": "Saved as transfection record",
     "已载入转染默认参数": "Transfection defaults loaded",
     "已算出转染用量（只计算，未写入记录）": (
         "Transfection amounts calculated (not recorded)"
     ),
+    "板型预设": "Plate preset",
+    "（自定义）": "(custom)",
+    "复合物体积口径": "Complex-volume convention",
+    "最终总体积（含 DNA/PEI）": "Final total volume (incl. DNA/PEI)",
+    "每管各加的稀释液": "Diluent added to each tube",
+    "DNA 管稀释液比例（%）": "DNA-tube diluent share (%)",
+    "移液下限（µL）": "Min pipette volume (µL)",
+    "一板多组（可选）": "Multiple groups on one plate (optional)",
+    "添加分组": "Add group",
+    "清除分组": "Clear groups",
+    "分组留空时使用上方输入；每组可单独填孔数、每孔 DNA 与每孔复合物体积。": (
+        "Blank group fields inherit the inputs above; each group can set its own "
+        "well count, DNA per well and complex volume per well."
+    ),
+    "组名": "Group",
+    "孔数": "Wells",
+    "删除": "Remove",
+    "每管稀释液": "Diluent per tube",
+    "最终总体积": "Final total volume",
+    "最终体积": "Final volume",
+    "DNA 管": "DNA tube",
+    "PEI 管": "PEI tube",
+    "DNA 管体积": "DNA tube volume",
+    "PEI 管体积": "PEI tube volume",
+    "各组总计": "All groups",
+    "各组按自己的配方单独配制；总量只用于核对。": (
+        "Each group is prepared separately; totals are for checking only."
+    ),
+    "「最终总体积」已包含 DNA/PEI 本身体积；「每管稀释液」是 DNA 管与 PEI 管各加的稀释液。PEI:DNA 是质量比，例如 2 表示每 1 µg DNA 配 2 µg PEI。": (
+        "“Final total volume” includes the DNA/PEI volumes themselves; "
+        "“diluent per tube” is added to each tube. PEI:DNA is a mass ratio; "
+        "2 means 2 µg PEI per 1 µg DNA."
+    ),
+    "这些是转染计算器的预填值；复合物体积口径填 final 或 per_tube。": (
+        "These prefill the transfection calculator; the complex-volume convention "
+        "is final or per_tube."
+    ),
+    "来源细胞批次": "Source cell batch",
+    "（选择来源批次）": "(choose source batch)",
+    "DNA 批号（可选）": "DNA lot (optional)",
+    "PEI 批号（可选）": "PEI lot (optional)",
+    "转染备注（可选）": "Transfection note (optional)",
+    "转染后建立新批次（写入谱系）": (
+        "Create a new batch after transfection (records lineage)"
+    ),
+    "保存本次转染（写入记录与谱系）": "Save this transfection (record & lineage)",
+    "保存为转染记录": "Save as transfection record",
+    "刷新转染记录": "Refresh transfection records",
+    "最近转染记录": "Recent transfection records",
+    "暂无转染记录": "No transfection records yet",
+    "来源": "Source",
+    "请先选择来源细胞批次": "Choose a source cell batch first",
+    "读取转染记录失败：": "Failed to load transfection records: ",
+    "保存转染记录失败：": "Failed to save transfection record: ",
+    "正在保存转染记录…": "Saving transfection record…",
+    "选择转染记录": "Transfection record",
+    "（选择转染记录）": "(choose transfection record)",
+    "分组": "Group",
+    "转染效率（%，重复孔用逗号/空格分隔）": (
+        "Transfection efficiency (%, replicates by comma/space)"
+    ),
+    "存活率（%，重复孔同上）": "Viability (%, replicates same)",
+    "转染后小时数": "Hours after transfection",
+    "测量方法": "Measurement method",
+    "测量备注": "Measurement note",
+    "转染效率与存活率": "Efficiency and viability",
+    "转染实验方案（新页面）": "Transfection plans (new page)",
+    "保存效率/存活率": "Save efficiency/viability",
+    "打开操作卡": "Open work card",
+    "DNA 管标签": "DNA tube label",
+    "PEI 管标签": "PEI tube label",
+    "暂无效率/存活率读数": "No efficiency/viability readings yet",
+    "正常": "Normal",
+    "警告": "Warning",
+    "未通过": "Failed",
+    "组": "Group",
+    "效率": "Efficiency",
+    "存活率": "Viability",
+    "请先选择转染记录": "Choose a transfection record first",
+    "请选择分组": "Choose a group",
+    "转染效率与存活率至少填一项": (
+        "Enter efficiency or viability (at least one)"
+    ),
+    "正在保存效率/存活率…": "Saving efficiency/viability…",
+    "分组无效": "Invalid group",
     # 谱系
     "选一个批次作为根节点，向下展开后代。绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。": (
         "Pick a batch as the root and expand its descendants. "
@@ -312,6 +399,12 @@ PREFIX_EN: dict[str, str] = {
     "已标记为": "marked as",
     "已读取": "Loaded config for",
     "已保存，从": "Saved, effective",
+    "已按预设「": "Applied preset “",
+    "已保存转染记录": "Saved transfection record",
+    "已保存读数：": "Saved measurement: ",
+    "读取转染记录失败：": "Failed to load transfection records: ",
+    "保存转染记录失败：": "Failed to save transfection record: ",
+    "保存读数失败：": "Failed to save measurement: ",
     "保存失败": "Save failed",
     "读取设置失败": "Failed to load settings",
     "请先选择批次": "Pick a batch first",

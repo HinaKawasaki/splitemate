@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import os
 import shutil
 import sqlite3
@@ -24,6 +25,9 @@ import manage_database as db_module  # noqa: E402
 import pending_counts  # noqa: E402
 import settings  # noqa: E402
 import transfection  # noqa: E402
+import transfection_plan  # noqa: E402
+import transfection_plan_export  # noqa: E402
+import transfection_plan_page  # noqa: E402
 
 
 def main() -> int:
@@ -231,6 +235,14 @@ def main() -> int:
         report.check("标签文件已生成", os.path.exists(label_path), label_path)
         with open(label_path, "rb") as handle:
             report.check("标签是 BMP", handle.read(2) == b"BM")
+        inline_bmp = functions.label_bmp(
+            ["TX#1 A DNA", "DNA 4.4µL", "稀释 213.4µL"], label_conf
+        )
+        report.check(
+            "按需标签返回 BMP 字节",
+            inline_bmp[:2] == b"BM" and len(inline_bmp) > 100,
+            str(len(inline_bmp)),
+        )
 
         action_id = database.record_passage(
             batch_id=child,
@@ -509,12 +521,194 @@ def main() -> int:
             == 0.0,
         )
 
+        # 双管分液、复合物体积口径、移液下限与预稀释建议
+        report.check(
+            "转染双管稀释液各一半",
+            per_vessel["tube_a_diluent_ul"] == 97.0
+            and per_vessel["tube_b_diluent_ul"] == 97.0
+            and per_vessel["tube_a_volume_ul"] == 99.0
+            and per_vessel["tube_b_volume_ul"] == 101.0
+            and per_vessel["final_volume_ul"] == 200.0,
+            str(per_vessel),
+        )
+        report.check(
+            "转染余量也放大双管分液",
+            tx_recipe["prepared"]["tube_a_diluent_ul"] == 213.4
+            and tx_recipe["prepared"]["tube_b_diluent_ul"] == 213.4
+            and tx_recipe["prepared"]["final_volume_ul"] == 440.0,
+            str(tx_recipe["prepared"]),
+        )
+        skewed = transfection.calculate(
+            {
+                **tx_input,
+                "vessels": 1,
+                "dna_diluent_share_percent": 25,
+                "overage_percent": 0,
+            }
+        )
+        report.check(
+            "转染可按比例拆分稀释液",
+            skewed["per_vessel"]["tube_a_diluent_ul"] == 48.5
+            and skewed["per_vessel"]["tube_b_diluent_ul"] == 145.5,
+            str(skewed["per_vessel"]),
+        )
+        per_tube = transfection.calculate(
+            {
+                **tx_input,
+                "complex_volume_mode": "per_tube",
+                "overage_percent": 0,
+            }
+        )
+        report.check(
+            "复合物体积口径 per_tube",
+            per_tube["per_vessel"]["diluent_volume_ul"] == 400.0
+            and per_tube["per_vessel"]["tube_a_diluent_ul"] == 200.0
+            and per_tube["per_vessel"]["tube_b_diluent_ul"] == 200.0
+            and per_tube["per_vessel"]["final_volume_ul"] == 406.0,
+            str(per_tube["per_vessel"]),
+        )
+        report.check(
+            "转染标准配方无移液告警",
+            tx_recipe["warnings"] == [] and tx_recipe["dilution_advice"] == [],
+            str(tx_recipe["warnings"]),
+        )
+        tiny = transfection.calculate(
+            {
+                **tx_input,
+                "vessels": 1,
+                "dna_ug_per_vessel": 0.1,
+                "complex_volume_ml": 0.02,
+                "overage_percent": 0,
+            }
+        )
+        tiny_advice = {item["reagent"]: item for item in tiny["dilution_advice"]}
+        report.check(
+            "低于移液下限给出 DNA 预稀释建议",
+            tiny_advice["dna"]["dilution_factor"] == 10
+            and tiny_advice["dna"]["working_concentration"] == 0.1
+            and tiny_advice["dna"]["prepare_volume_ul"] == 10.0
+            and tiny_advice["dna"]["stock_volume_ul"] == 1.0
+            and tiny_advice["dna"]["extra_volume_ul"] == 0.9
+            and tiny_advice["dna"]["tube_diluent_after_ul"] == 8.95,
+            str(tiny_advice.get("dna")),
+        )
+        report.check(
+            "低于移液下限给出 PEI 预稀释建议",
+            tiny_advice["pei"]["dilution_factor"] == 5
+            and tiny_advice["pei"]["prepare_volume_ul"] == 5.0
+            and any("低于移液下限" in warning for warning in tiny["warnings"]),
+            str(tiny_advice.get("pei")),
+        )
+        thin_tube = transfection.calculate(
+            {
+                **tx_input,
+                "vessels": 1,
+                "dna_diluent_share_percent": 0.4,
+                "overage_percent": 0,
+            }
+        )
+        report.check(
+            "单管稀释液过小只告警",
+            any("DNA 管稀释液" in warning for warning in thin_tube["warnings"]),
+            str(thin_tube["warnings"]),
+        )
+
+        # 板型预设：显式 preset 才生效，未知 id 被拒
+        presets = {item["id"]: item for item in transfection.list_presets()}
+        report.check(
+            "板型预设含常用板型",
+            {"6well", "12well", "24well", "96well", "dish10cm", "t25", "t75"}
+            <= set(presets),
+            str(sorted(presets)),
+        )
+        report.check(
+            "96 孔板预设数值",
+            presets["96well"]["vessel_label"] == "96 孔板"
+            and presets["96well"]["dna_ug_per_vessel"] == 0.1
+            and presets["96well"]["complex_volume_ml"] == 0.02,
+            str(presets["96well"]),
+        )
+        report.check(
+            "预设只返回可覆盖字段",
+            transfection.preset_values("24well")
+            == {
+                "vessel_label": "24 孔板",
+                "dna_ug_per_vessel": 0.5,
+                "complex_volume_ml": 0.1,
+            },
+            str(transfection.preset_values("24well")),
+        )
+        try:
+            transfection.preset_values("no_such_plate")
+            report.check("未知板型预设被拒", False, "竟然通过了")
+        except ValueError:
+            report.check("未知板型预设被拒", True)
+
+        # 一板多组：每组覆盖自己的字段，返回各组与合计
+        grouped = transfection.calculate_groups(
+            {**tx_input, "overage_percent": 0},
+            [
+                {"label": "A", "vessels": 2, "dna_ug_per_vessel": 2},
+                {"label": "B", "vessels": 3, "dna_ug_per_vessel": 1},
+            ],
+        )
+        report.check(
+            "一板多组每组独立配方",
+            [item["label"] for item in grouped["groups"]] == ["A", "B"]
+            and grouped["groups"][0]["requested"]["dna_ug"] == 4.0
+            and grouped["groups"][1]["requested"]["dna_ug"] == 3.0,
+            str([(g["label"], g["requested"]["dna_ug"]) for g in grouped["groups"]]),
+        )
+        report.check(
+            "一板多组返回合计",
+            grouped["aggregate"]["requested"]["dna_ug"] == 7.0
+            and grouped["aggregate"]["requested"]["vessels"] == 5.0,
+            str(grouped["aggregate"]["requested"]),
+        )
+        report.check(
+            "分组字段可覆盖复合物体积",
+            transfection.calculate_groups(
+                {**tx_input, "overage_percent": 0},
+                [{"vessels": 1, "complex_volume_ml": 0.1}],
+            )["groups"][0]["per_vessel"]["final_volume_ul"]
+            == 100.0,
+        )
+        for bad_group, label in (
+            ([], "空分组被拒"),
+            (["not an object"], "分组必须是对象"),
+            ([{"no_such_field": 1}], "分组未知字段被拒"),
+        ):
+            try:
+                transfection.calculate_groups(tx_input, bad_group)
+                report.check(label, False, "竟然通过了")
+            except ValueError:
+                report.check(label, True)
+
+        tx_default_cfg = transfection.defaults_from_config({})
+        report.check(
+            "转染新配置键有默认值",
+            tx_default_cfg["complex_volume_mode"] == "final"
+            and tx_default_cfg["dna_diluent_share_percent"] == 50.0
+            and tx_default_cfg["min_pipette_volume_ul"] == 1.0,
+            str(tx_default_cfg),
+        )
+        try:
+            transfection.defaults_from_config(
+                {"transfection.complex_volume_mode": "bogus"}
+            )
+            report.check("非法复合物体积口径被拒", False, "竟然通过了")
+        except ValueError:
+            report.check("非法复合物体积口径被拒", True)
+
         for bad_tx, label in (
             ({**tx_input, "complex_volume_ml": 0.001}, "转染复合物体积不足被拒"),
             ({**tx_input, "vessels": 1.5}, "转染孔数非整数被拒"),
             ({**tx_input, "dna_ug_per_vessel": 0}, "转染 DNA 为 0 被拒"),
             ({**tx_input, "overage_percent": 101}, "转染余量超过 100% 被拒"),
             ({**tx_input, "cells_per_vessel": -1}, "转染负细胞数被拒"),
+            ({**tx_input, "complex_volume_mode": "bogus"}, "非法复合物体积口径输入被拒"),
+            ({**tx_input, "dna_diluent_share_percent": 101}, "DNA 管比例越界被拒"),
+            ({**tx_input, "min_pipette_volume_ul": 0}, "移液下限为 0 被拒"),
         ):
             try:
                 transfection.calculate(bad_tx)
@@ -660,6 +854,463 @@ def main() -> int:
             and growth_experiment["arm_count"] == 2
             and growth_experiment["measurement_count"] == 2,
             str(growth_experiment),
+        )
+
+        # 转染记录：TRANSFECT 动作、输出批次、配方快照与谱系
+        database.create_batch("CORE-TX-SRC", "CELL_LINE_X", 5)
+        tx_record_recipe = transfection.calculate(
+            {**tx_input, "overage_percent": 0}
+        )
+        tx_record_recipe_json = {
+            key: tx_record_recipe[key]
+            for key in (
+                "per_vessel",
+                "requested",
+                "prepared",
+                "units",
+                "warnings",
+                "dilution_advice",
+            )
+        }
+        tx_record = database.record_transfection(
+            batch_id="CORE-TX-SRC",
+            output_batch_id="CORE-TX-OUT",
+            vessel_label="6 孔板",
+            performed_at="2026-12-21",
+            operator="tx-tester",
+            note="core record",
+            action_note="转染 6 孔板，1 组，共 2 孔",
+            dna_lot="DNA-LOT-1",
+            pei_lot="PEI-LOT-2",
+            config_snapshot={
+                "date": "2026-12-21",
+                "defaults": {"dna_ug_per_vessel": 2.0},
+            },
+            groups=[
+                {
+                    "label": "A",
+                    "inputs": tx_record_recipe["inputs"],
+                    "recipe": tx_record_recipe_json,
+                }
+            ],
+        )
+        report.check(
+            "转染记录返回动作与批次",
+            tx_record["run_id"] == 1
+            and tx_record["action_id"] > 0
+            and tx_record["output_batch_id"] == "CORE-TX-OUT",
+            str(tx_record),
+        )
+        tx_output_batch = database.get_batch("CORE-TX-OUT")
+        report.check(
+            "转染输出批次继承细胞系与代次",
+            tx_output_batch
+            and tx_output_batch["cell_line"] == "CELL_LINE_X"
+            and tx_output_batch["passage"] == 5
+            and "转染自 CORE-TX-SRC" in (tx_output_batch.get("note") or ""),
+            str(tx_output_batch),
+        )
+        source_actions = database.list_actions(batch_id="CORE-TX-SRC")
+        transfection_action = next(
+            (item for item in source_actions if item["type"] == "TRANSFECT"), None
+        )
+        report.check(
+            "转染动作写入 INPUT/OUTPUT 边",
+            transfection_action is not None
+            and "CORE-TX-SRC" in transfection_action["inputs"]
+            and "CORE-TX-OUT" in transfection_action["outputs"]
+            and transfection_action["operator"] == "tx-tester",
+            str(transfection_action),
+        )
+        tx_tree = database.get_tree("CORE-TX-SRC")
+        report.check(
+            "转染出现在批次谱系",
+            any(
+                edge["from"] == "CORE-TX-SRC"
+                and edge["to"] == "CORE-TX-OUT"
+                and edge["type"] == "TRANSFECT"
+                for edge in tx_tree.get("edges", [])
+            ),
+            str(tx_tree.get("edges")),
+        )
+        stored_tx = database.get_transfection_run(tx_record["run_id"])
+        report.check(
+            "转染配方快照可回溯",
+            stored_tx
+            and stored_tx["dna_lot"] == "DNA-LOT-1"
+            and stored_tx["pei_lot"] == "PEI-LOT-2"
+            and stored_tx["config"]["defaults"]["dna_ug_per_vessel"] == 2.0
+            and stored_tx["groups"][0]["recipe"]["prepared"]["dna_ug"] == 4.0,
+            str(stored_tx)[:300],
+        )
+        report.check(
+            "转染列表按批次可查",
+            len(database.list_transfection_runs(batch_id="CORE-TX-SRC")) == 1
+            and len(database.list_transfection_runs(batch_id="CORE-TX-OUT")) == 1,
+        )
+        tx_group_id = stored_tx["groups"][0]["group_id"]
+        ef_values = [80, 82, 78]
+        vi_values = [90, 92]
+        tx_measurement = database.record_transfection_measurement(
+            run_id=tx_record["run_id"],
+            group_id=tx_group_id,
+            measured_at="2026-12-22T10:00:00",
+            hours_after=48,
+            efficiency_values=ef_values,
+            viability_values=vi_values,
+            efficiency_metrics=functions.reliability_metrics(ef_values),
+            viability_metrics=functions.reliability_metrics(vi_values),
+            efficiency_verdict="NORMAL",
+            viability_verdict="NORMAL",
+            method="flow",
+            note="core measurement",
+            operator="tx-tester",
+        )
+        report.check(
+            "转染读数落库",
+            tx_measurement["efficiency_avg"] == 80.0
+            and tx_measurement["viability_avg"] == 91.0
+            and tx_measurement["efficiency_values"] == [80.0, 82.0, 78.0]
+            and abs(tx_measurement["efficiency_rd"] - 1 / 60) < 1e-9
+            and tx_measurement["efficiency_cv"] == 0.025
+            and tx_measurement["group_label"] == "A",
+            str(tx_measurement)[:300],
+        )
+        report.check(
+            "转染读数按记录可查",
+            len(database.list_transfection_measurements(tx_record["run_id"])) == 1
+            and database.get_transfection_measurement(
+                tx_measurement["measurement_id"]
+            )["hours_after"] == 48.0,
+        )
+        for bad_measurement, label in (
+            (
+                {
+                    "run_id": tx_record["run_id"],
+                    "group_id": tx_group_id,
+                    "measured_at": "2026-12-22",
+                    "efficiency_values": [],
+                    "viability_values": [],
+                },
+                "转染读数至少一项被拒",
+            ),
+            (
+                {
+                    "run_id": tx_record["run_id"],
+                    "group_id": 99999,
+                    "measured_at": "2026-12-22",
+                    "efficiency_values": [80],
+                },
+                "转染读数分组归属被校验",
+            ),
+        ):
+            try:
+                database.record_transfection_measurement(**bad_measurement)
+                report.check(label, False, "竟然通过了")
+            except ValueError:
+                report.check(label, True)
+        tx_no_output = database.record_transfection(
+            batch_id="CORE-TX-SRC",
+            output_batch_id=None,
+            vessel_label="6 孔板",
+            performed_at="2026-12-22",
+            operator="tx-tester",
+            note="",
+            groups=[
+                {
+                    "label": "B",
+                    "inputs": tx_record_recipe["inputs"],
+                    "recipe": tx_record_recipe_json,
+                }
+            ],
+        )
+        no_output_action = next(
+            (
+                item
+                for item in database.list_actions(batch_id="CORE-TX-SRC")
+                if item["action_id"] == tx_no_output["action_id"]
+            ),
+            {},
+        )
+        report.check(
+            "转染可以不建输出批次",
+            tx_no_output["output_batch_id"] is None
+            and no_output_action.get("type") == "TRANSFECT"
+            and no_output_action.get("outputs") == [],
+            str(no_output_action),
+        )
+        try:
+            database.record_transfection(
+                batch_id="CORE-TX-SRC",
+                output_batch_id=None,
+                vessel_label="6 孔板",
+                performed_at="2026-12-22",
+                groups=[],
+            )
+            report.check("转染记录必须有配方", False, "竟然通过了")
+        except ValueError:
+            report.check("转染记录必须有配方", True)
+
+        # 转染实验方案：长表 CSV、共转染、稀释/浓缩、按每 10^6 细胞计算 DNA
+        plan_settings = {
+            "pei_stock_mg_per_ml": 1.0,
+            "pei_dna_mass_ratio": 2.0,
+            "complex_volume_mode": "final",
+            "dna_diluent_share_percent": 50,
+            "overage_percent": 0,
+            "min_pipette_volume_ul": 1.0,
+        }
+        plan_csv = transfection_plan.template_csv()
+        parsed_conditions = transfection_plan.parse_conditions_csv(
+            plan_csv, plan_settings, "HEK293"
+        )
+        report.check(
+            "方案长表 CSV 按条件聚合共转染质粒",
+            len(parsed_conditions) == 2
+            and [item["condition_id"] for item in parsed_conditions] == ["A", "B"]
+            and len(parsed_conditions[0]["plasmids"]) == 2
+            and len(parsed_conditions[1]["plasmids"]) == 1
+            and parsed_conditions[0]["plasmids"][1]["name"] == "pBFP",
+            str([(item["condition_id"], len(item["plasmids"])) for item in parsed_conditions]),
+        )
+        built_plan = transfection_plan.build_plan(
+            {
+                "name": "核心方案",
+                "planned_at": "2026-12-30",
+                "cell_line": "HEK293",
+                "operator": "plan-tester",
+                "measured_density": 2.0,
+                "csv_text": plan_csv,
+            },
+            plan_settings,
+        )
+        computed_plan = transfection_plan.compute_plan(built_plan)
+        calc_a = computed_plan["conditions"][0]["calculation"]
+        calc_b = computed_plan["conditions"][1]["calculation"]
+        report.check(
+            "方案按实测密度决定稀释并算细胞悬液",
+            calc_a["adjustment"] == "dilute"
+            and calc_a["cell_stock_volume_ml"] == 1.5
+            and calc_a["medium_to_add_ml"] == 4.5
+            and calc_a["cells_per_well"] == 1_000_000.0
+            and abs(calc_a["host_medium_total_ml"] - 10.5) < 1e-9,
+            str({k: calc_a.get(k) for k in ("adjustment", "cell_stock_volume_ml", "medium_to_add_ml", "cells_per_well")}),
+        )
+        report.check(
+            "共转染 DNA 按每 10^6 细胞分别计算",
+            abs(calc_a["dna_ug_per_well_total"] - 0.75) < 1e-9
+            and abs(calc_a["plasmids"][0]["dna_ug_per_well"] - 0.5) < 1e-9
+            and abs(calc_a["plasmids"][1]["dna_ug_per_well"] - 0.25) < 1e-9
+            and abs(calc_a["pei_ug_per_well"] - 1.5) < 1e-9
+            and calc_a["plasmids"][0]["dna_stock_volume_ul_per_well"] == 0.5,
+            str(calc_a.get("plasmids")),
+        )
+        report.check(
+            "条件级 PEI/余量覆盖生效",
+            calc_b["adjustment"] == "dilute"
+            and abs(calc_b["cell_stock_volume_ml"] - 3.3) < 1e-9
+            and abs(calc_b["dna_ug_per_well_total"] - 1.0) < 1e-9
+            and abs(calc_b["dna_ug_prepared_total"] - 3.3) < 1e-9
+            and abs(calc_b["pei_ug_per_well"] - 3.0) < 1e-9
+            and abs(calc_b["pei_ug_prepared"] - 9.9) < 1e-9,
+            str({k: calc_b.get(k) for k in ("dna_ug_per_well_total", "dna_ug_prepared_total", "pei_ug_per_well")}),
+        )
+        report.check(
+            "方案合计与告警",
+            computed_plan["totals"]["condition_count"] == 2
+            and computed_plan["totals"]["wells"] == 6
+            and abs(computed_plan["totals"]["cell_stock_volume_ml"] - 4.8) < 1e-9
+            and abs(computed_plan["totals"]["host_medium_ml"] - 20.4) < 1e-9
+            and abs(computed_plan["totals"]["dna_ug_prepared"] - 5.55) < 1e-9
+            and any("pBFP" in item for item in calc_a["warnings"]),
+            str(computed_plan["totals"]),
+        )
+        provisional_plan = transfection_plan.compute_plan(
+            {**built_plan, "measured_density": None}
+        )
+        report.check(
+            "方案未计数时按目标暂算并标记",
+            provisional_plan["provisional"] is True
+            and provisional_plan["conditions"][0]["calculation"]["provisional"] is True
+            and any("尚未录入计数" in item for item in provisional_plan["warnings"]),
+            str(provisional_plan["warnings"]),
+        )
+        concentrated_plan = transfection_plan.compute_plan(
+            {**built_plan, "measured_density": 0.25}
+        )
+        conc_a = concentrated_plan["conditions"][0]["calculation"]
+        report.check(
+            "实测密度低于目标时给出浓缩与去上清体积",
+            conc_a["adjustment"] == "concentrate"
+            and conc_a["cell_stock_volume_ml"] == 12.0
+            and conc_a["medium_to_add_ml"] == 6.0
+            and conc_a["supernatant_removed_ml"] == 6.0
+            and conc_a["cells_per_well"] == 1_000_000.0,
+            str({k: conc_a.get(k) for k in ("adjustment", "cell_stock_volume_ml", "medium_to_add_ml", "supernatant_removed_ml")}),
+        )
+        no_adjust = transfection_plan.compute_condition(
+            {**built_plan["conditions"][0], "adjust_density": False}, 2.0
+        )["calculation"]
+        report.check(
+            "不调整时按实测密度重算实际 DNA",
+            no_adjust["adjustment"] == "no_adjust"
+            and no_adjust["cells_per_well"] == 4_000_000.0
+            and abs(no_adjust["dna_ug_per_well_total"] - 3.0) < 1e-9,
+            str({k: no_adjust.get(k) for k in ("adjustment", "cells_per_well", "dna_ug_per_well_total")}),
+        )
+
+        minimal_header = (
+            "condition_id,target_density_x1e6_per_ml,seeded_volume_ml,"
+            "medium_volume_ml,wells,complex_volume_ml,plasmid_name,"
+            "dna_ug_per_million_cells,dna_stock_ug_per_ul\n"
+        )
+        for bad_csv, label in (
+            ("condition_id,plasmid_name\nA,pGFP\n", "方案 CSV 缺必需列被拒"),
+            (
+                minimal_header
+                + "A,0.5,2,2,3,0.2,pGFP,0.5,1\nA,0.5,2,2,4,0.2,pBFP,0.25,1\n",
+                "方案 CSV 条件字段冲突被拒",
+            ),
+            (
+                minimal_header + "A,0.5,2,2,3,0.2,pGFP,0.5,1\nA,0.5,2,2,3,0.2,pGFP,0.25,1\n",
+                "方案 CSV 质粒重复被拒",
+            ),
+        ):
+            try:
+                transfection_plan.parse_conditions_csv(
+                    bad_csv, plan_settings, "HEK293"
+                )
+                report.check(label, False, "竟然通过了")
+            except ValueError:
+                report.check(label, True)
+
+        plan_record = database.create_transfection_plan(
+            name=built_plan["name"],
+            planned_at=built_plan["planned_at"],
+            cell_line=built_plan["cell_line"],
+            operator=built_plan["operator"],
+            note=built_plan["note"],
+            measured_density=built_plan["measured_density"],
+            measured_at=built_plan["measured_at"],
+            stock_volume_ml=built_plan["stock_volume_ml"],
+            settings=built_plan["settings"],
+            conditions=built_plan["conditions"],
+        )
+        stored_plan = database.get_transfection_plan(plan_record["plan_id"])
+        report.check(
+            "转染方案落库并可读回",
+            stored_plan
+            and stored_plan["name"] == "核心方案"
+            and len(stored_plan["conditions"]) == 2
+            and stored_plan["settings"]["pei_dna_mass_ratio"] == 2.0
+            and stored_plan["run_id"] is None,
+            str(stored_plan)[:200],
+        )
+        listed_plans = database.list_transfection_plans()
+        report.check(
+            "转染方案列表含条件/质粒计数",
+            len(listed_plans) == 1
+            and listed_plans[0]["condition_count"] == 2
+            and listed_plans[0]["plasmid_count"] == 3,
+            str(listed_plans[:1])[:200],
+        )
+        updated_plan = database.update_transfection_plan(
+            plan_record["plan_id"], {"measured_density": 1.5}
+        )
+        report.check(
+            "转染方案可更新计数结果",
+            updated_plan and updated_plan["measured_density"] == 1.5,
+            str(updated_plan)[:160],
+        )
+        report.check(
+            "方案更新后 DNA 重算基础正确",
+            abs(
+                transfection_plan.compute_plan(updated_plan)["conditions"][0][
+                    "calculation"
+                ]["cell_stock_volume_ml"]
+                - 2.0
+            )
+            < 1e-9,
+            str(
+                transfection_plan.compute_plan(updated_plan)["conditions"][0][
+                    "calculation"
+                ]["cell_stock_volume_ml"]
+            ),
+        )
+        recorded_plan = database.mark_transfection_plan_recorded(
+            plan_record["plan_id"], 999
+        )
+        report.check(
+            "方案可标记为已保存为转染记录",
+            recorded_plan
+            and recorded_plan["run_id"] == 999
+            and recorded_plan["status"] == "RECORDED",
+            str(recorded_plan)[:160],
+        )
+
+        export_rows = transfection_plan_export.flatten_rows(computed_plan)
+        csv_bytes = transfection_plan_export.csv_bytes(computed_plan)
+        xlsx_bytes = transfection_plan_export.xlsx_bytes(computed_plan)
+        import openpyxl
+
+        workbook = openpyxl.load_workbook(io.BytesIO(xlsx_bytes))
+        report.check(
+            "方案导出 CSV 按条件-质粒展开",
+            len(export_rows) == 3
+            and export_rows[0]["plan_name"] == "核心方案"
+            and export_rows[0]["condition_id"] == "A"
+            and export_rows[0]["plasmid_name"] == "pGFP"
+            and export_rows[1]["plasmid_name"] == "pBFP",
+            str([(row["condition_id"], row.get("plasmid_name")) for row in export_rows]),
+        )
+        report.check(
+            "方案导出 CSV 带 BOM 与元数据",
+            csv_bytes.startswith(b"\xef\xbb\xbf")
+            and "核心方案".encode("utf-8") in csv_bytes
+            and b"dna_stock_volume_ul_prepared" in csv_bytes,
+        )
+        report.check(
+            "方案导出 XLSX 含三个工作表",
+            {"实验信息", "条件汇总", "质粒明细"} <= set(workbook.sheetnames)
+            and workbook["条件汇总"].max_row == 3
+            and workbook["质粒明细"].max_row == 4,
+            str(workbook.sheetnames),
+        )
+
+        seven_header = minimal_header
+        seven_rows = "\n".join(
+            f"{chr(65 + index)},0.5,2,2,2,0.2,p{index},0.5,1.0"
+            for index in range(7)
+        )
+        seven_plan = transfection_plan.compute_plan(
+            transfection_plan.build_plan(
+                {
+                    "name": "七条件方案",
+                    "planned_at": "2026-12-30",
+                    "cell_line": "HEK293",
+                    "measured_density": 2.0,
+                    "csv_text": seven_header + seven_rows + "\n",
+                },
+                plan_settings,
+            )
+        )
+        seven_plan["plan_id"] = 7
+        sheet_html = transfection_plan_page.render_sheet(seven_plan)
+        detail_html = transfection_plan_page.render_detail(seven_plan)
+        report.check(
+            "操作指导表每页 6 个条件框并自动分页",
+            sheet_html.count('class="sheet-page"') == 2
+            and sheet_html.count('class="tx-box"') == 7
+            and "转染操作指导表" in sheet_html
+            and "第 1/2 页" in sheet_html,
+            f"{sheet_html.count('class=\"sheet-page\"')} / {sheet_html.count('class=\"tx-box\"')}",
+        )
+        report.check(
+            "方案详情页展示条件与导出入口",
+            "条件 A" in detail_html
+            and "导出 CSV" in detail_html
+            and "重新导入条件" in detail_html
+            and "细胞悬液取用量" in detail_html,
         )
 
         # 旧表非空时必须拒绝迁移

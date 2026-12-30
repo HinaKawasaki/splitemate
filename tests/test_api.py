@@ -133,6 +133,18 @@ def main() -> int:
         and (tx_defaults.get("defaults") or {}).get("pei_dna_mass_ratio") == 2.0,
         str(tx_defaults.get("defaults")),
     )
+    report.check(
+        "转染默认值含口径与移液下限",
+        (tx_defaults.get("defaults") or {}).get("complex_volume_mode") == "final"
+        and (tx_defaults.get("defaults") or {}).get("dna_diluent_share_percent") == 50.0
+        and (tx_defaults.get("defaults") or {}).get("min_pipette_volume_ul") == 1.0,
+        str(tx_defaults.get("defaults")),
+    )
+    report.check(
+        "转染默认值接口含板型预设",
+        any(item.get("id") == "96well" for item in (tx_defaults.get("presets") or [])),
+        str(tx_defaults.get("presets"))[:160],
+    )
 
     response = post(
         "/api/transfection/calc",
@@ -168,6 +180,111 @@ def main() -> int:
         "dna_ug_per_vessel" in (tx_calc.get("defaults_used") or [])
         and "vessels" not in (tx_calc.get("defaults_used") or []),
         str(tx_calc.get("defaults_used")),
+    )
+    report.check(
+        "转染返回双管分液",
+        tx_calc["per_vessel"]["tube_a_diluent_ul"] == 97.0
+        and tx_calc["per_vessel"]["tube_b_diluent_ul"] == 97.0
+        and tx_calc["per_vessel"]["final_volume_ul"] == 200.0,
+        str(tx_calc.get("per_vessel")),
+    )
+    response = post(
+        "/api/transfection/calc",
+        {
+            "preset": "96well",
+            "vessels": 20,
+            "overage_percent": 0,
+            "date": "2026-12-28",
+        },
+    )
+    preset_calc = response.json()
+    report.check(
+        "板型预设覆盖 SOP 默认值",
+        response.status_code == 200
+        and preset_calc["inputs"]["vessel_label"] == "96 孔板"
+        and preset_calc["inputs"]["dna_ug_per_vessel"] == 0.1
+        and preset_calc["per_vessel"]["final_volume_ul"] == 20.0,
+        str(preset_calc.get("per_vessel")),
+    )
+    report.check(
+        "板型预设回显来源",
+        set(preset_calc.get("preset_used") or [])
+        == {"vessel_label", "dna_ug_per_vessel", "complex_volume_ml"}
+        and preset_calc.get("preset") == "96well"
+        and "vessels" not in (preset_calc.get("defaults_used") or []),
+        f'{preset_calc.get("preset_used")} / {preset_calc.get("defaults_used")}',
+    )
+    response = post(
+        "/api/transfection/calc",
+        {"preset": "no_such_plate"},
+    )
+    report.check("未知板型预设 400", response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/transfection/calc",
+        {
+            "vessels": 2,
+            "complex_volume_mode": "per_tube",
+            "overage_percent": 0,
+        },
+    )
+    per_tube_calc = response.json()
+    report.check(
+        "每管稀释液口径经接口生效",
+        response.status_code == 200
+        and per_tube_calc["per_vessel"]["diluent_volume_ul"] == 400.0
+        and per_tube_calc["per_vessel"]["final_volume_ul"] == 406.0,
+        str(per_tube_calc.get("per_vessel")),
+    )
+    response = post(
+        "/api/transfection/calc",
+        {
+            "vessels": 1,
+            "overage_percent": 0,
+            "groups": [
+                {"label": "A", "vessels": 2, "dna_ug_per_vessel": 2},
+                {"label": "B", "vessels": 3, "dna_ug_per_vessel": 1},
+            ],
+        },
+    )
+    grouped_calc = response.json()
+    report.check(
+        "一板多组经接口返回各组",
+        response.status_code == 200
+        and len(grouped_calc.get("groups") or []) == 2
+        and [item["label"] for item in grouped_calc["groups"]] == ["A", "B"]
+        and grouped_calc["groups"][0]["requested"]["dna_ug"] == 4.0
+        and grouped_calc["groups"][1]["requested"]["dna_ug"] == 3.0,
+        str(grouped_calc.get("groups"))[:200],
+    )
+    report.check(
+        "一板多组经接口返回合计",
+        grouped_calc["aggregate"]["requested"]["dna_ug"] == 7.0
+        and grouped_calc["aggregate"]["requested"]["vessels"] == 5.0,
+        str(grouped_calc.get("aggregate")),
+    )
+    response = post(
+        "/api/transfection/calc",
+        {
+            "vessels": 1,
+            "dna_ug_per_vessel": 0.1,
+            "complex_volume_ml": 0.02,
+            "overage_percent": 0,
+        },
+    )
+    small_calc = response.json()
+    report.check(
+        "接口返回预稀释建议",
+        any(
+            item.get("reagent") == "dna"
+            and item.get("dilution_factor") == 10
+            for item in (small_calc.get("dilution_advice") or [])
+        ),
+        str(small_calc.get("dilution_advice"))[:180],
+    )
+    report.check(
+        "接口返回移液告警",
+        any("低于移液下限" in warning for warning in small_calc.get("warnings") or []),
+        str(small_calc.get("warnings"))[:180],
     )
     response = post(
         "/api/transfection/calc",
@@ -243,6 +360,63 @@ def main() -> int:
         },
     )
     report.check("转染板型标签可更新", response.status_code == 200, response.text[:160])
+    response = post(
+        "/api/config",
+        {
+            "items": {
+                "transfection.complex_volume_mode": "per_tube",
+                "transfection.dna_diluent_share_percent": 60,
+                "transfection.min_pipette_volume_ul": 2.0,
+            },
+            "effective_from": "2026-12-19",
+            "updated_by": "tx-tester",
+        },
+    )
+    report.check("转染口径与移液参数可更新", response.status_code == 200, response.text[:160])
+    response = requests.get(
+        f"{base}/api/transfection/defaults",
+        params={"date": "2026-12-19"},
+        timeout=10,
+    )
+    mode_defaults = response.json().get("defaults") or {}
+    report.check(
+        "转染口径与移液参数按生效日读取",
+        mode_defaults.get("complex_volume_mode") == "per_tube"
+        and mode_defaults.get("dna_diluent_share_percent") == 60.0
+        and mode_defaults.get("min_pipette_volume_ul") == 2.0,
+        str(mode_defaults),
+    )
+    response = post(
+        "/api/config",
+        {"items": {"transfection.complex_volume_mode": "bogus"}},
+    )
+    report.check("非法复合物体积口径配置被拒", response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/config",
+        {"items": {"transfection.dna_diluent_share_percent": 101}},
+    )
+    report.check("DNA 管比例配置越界被拒", response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/config",
+        {
+            "items": {
+                "transfection.complex_volume_mode": "final",
+                "transfection.dna_diluent_share_percent": 50,
+                "transfection.min_pipette_volume_ul": 1.0,
+            },
+            "effective_from": "2026-12-20",
+            "updated_by": "tx-tester",
+        },
+    )
+    report.check(
+        "转染口径恢复为 final",
+        response.status_code == 200
+        and (response.json().get("config") or {}).get(
+            "transfection.complex_volume_mode"
+        )
+        == "final",
+        response.text[:160],
+    )
 
     # 5. 只计算
     response = post(
@@ -394,6 +568,12 @@ def main() -> int:
     report.check("设置页含表单", "process_config" in response.text or "seeding.c2" in response.text)
     report.check("设置页显示生效预览", "生效预览" in response.text, response.text[:120])
     report.check("设置页含统计复核 CI 阈值", "qc.ci.halfwidth" in response.text)
+    report.check(
+        "设置页含转染口径与移液参数",
+        "transfection.complex_volume_mode" in response.text
+        and "transfection.dna_diluent_share_percent" in response.text
+        and "transfection.min_pipette_volume_ul" in response.text,
+    )
 
     # 16. 设置页表单提交（HTML form，不是 JSON）
     response = requests.post(
@@ -864,6 +1044,611 @@ def main() -> int:
         not response.headers.get("Content-Type", "").startswith("image/"),
         response.headers.get("Content-Type", ""),
     )
+
+    # 18. 保存转染记录：TRANSFECT 动作 + 配方快照 + 可选输出批次
+    source_batch_id = outputs[0]["batch_id"]
+    tx_record_payload = {
+        "batch_id": source_batch_id,
+        "vessel_label": "6 孔板",
+        "vessels": 2,
+        "dna_ug_per_vessel": 2,
+        "dna_stock_ug_per_ul": 1,
+        "pei_stock_mg_per_ml": 1,
+        "pei_dna_mass_ratio": 2,
+        "complex_volume_ml": 0.2,
+        "overage_percent": 10,
+        "date": "2026-12-28",
+        "operator": "tx-api",
+        "note": "api tx",
+        "dna_lot": "DNA-LOT-API",
+        "pei_lot": "PEI-LOT-API",
+        "create_output": True,
+    }
+    before_tx_batches = len(
+        requests.get(f"{base}/api/batches", timeout=10).json()["batches"]
+    )
+    response = post("/api/transfection/runs", tx_record_payload)
+    tx_recorded = response.json()
+    report.check(
+        "转染记录保存成功",
+        response.status_code == 200
+        and tx_recorded.get("recorded") is True
+        and (tx_recorded.get("run") or {}).get("run_id"),
+        response.text[:200],
+    )
+    tx_run = tx_recorded.get("run") or {}
+    tx_result = tx_recorded.get("result") or {}
+    report.check(
+        "转染记录保存配方快照",
+        tx_result["per_vessel"]["diluent_volume_ul"] == 194.0
+        and tx_result["prepared"]["dna_ug"] == 4.4
+        and tx_run["groups"][0]["recipe"]["per_vessel"]["diluent_volume_ul"] == 194.0
+        and tx_run["config"]["defaults"]["dna_ug_per_vessel"] == 3.5,
+        str(tx_result.get("per_vessel")),
+    )
+    report.check(
+        "转染记录生成输出批次",
+        bool(tx_run.get("output_batch_id"))
+        and tx_run["output_batch"]["cell_line"] == "CELL_LINE_X"
+        and tx_run["output_batch"]["passage"] == tx_run["batch"]["passage"]
+        and len(
+            requests.get(f"{base}/api/batches", timeout=10).json()["batches"]
+        )
+        == before_tx_batches + 1,
+        str(tx_run.get("output_batch")),
+    )
+    report.check(
+        "转染记录保存批号",
+        tx_run.get("dna_lot") == "DNA-LOT-API"
+        and tx_run.get("pei_lot") == "PEI-LOT-API"
+        and tx_run.get("operator") == "tx-api",
+    )
+    response = requests.get(
+        f"{base}/api/batches/{tx_run['output_batch_id']}", timeout=10
+    )
+    output_detail = response.json()
+    report.check(
+        "转染动作进入输出批次流水",
+        any(
+            item.get("type") == "TRANSFECT"
+            and item.get("action_id") == tx_recorded.get("action_id")
+            for item in (output_detail.get("actions") or [])
+        ),
+        str((output_detail.get("actions") or [])[:1])[:200],
+    )
+    response = requests.get(f"{base}/api/tree/{source_batch_id}", timeout=10)
+    tx_tree = response.json()
+    report.check(
+        "转染进入批次谱系",
+        any(
+            edge.get("from") == source_batch_id
+            and edge.get("to") == tx_run.get("output_batch_id")
+            and edge.get("type") == "TRANSFECT"
+            for edge in (tx_tree.get("edges") or [])
+        ),
+        str((tx_tree.get("edges") or []))[:200],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs",
+        params={"batch_id": source_batch_id},
+        timeout=10,
+    )
+    tx_runs = response.json()
+    report.check(
+        "转染记录列表可查",
+        response.status_code == 200
+        and (tx_runs.get("count") or 0) >= 1
+        and any(item.get("run_id") == tx_run.get("run_id") for item in tx_runs.get("runs") or []),
+        str(tx_runs.get("runs"))[:200],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}", timeout=10
+    )
+    tx_run_detail = response.json().get("run") or {}
+    report.check(
+        "转染记录详情可查",
+        response.status_code == 200
+        and tx_run_detail.get("run_id") == tx_run["run_id"]
+        and tx_run_detail.get("config", {}).get("preset") is None
+        and tx_run_detail.get("measurements") == []
+        and tx_run_detail["groups"][0]["inputs"]["dna_ug_per_vessel"] == 2.0,
+        str(tx_run_detail)[:200],
+    )
+    tx_group_id = tx_run["groups"][0]["group_id"]
+    response = post(
+        f"/api/transfection/runs/{tx_run['run_id']}/measurements",
+        {
+            "group_id": tx_group_id,
+            "efficiency_values": "80 82 78",
+            "viability_values": [90, 92],
+            "measured_at": "2026-12-30T10:00:00",
+            "hours_after": 48,
+            "method": "flow",
+            "operator": "measure-api",
+            "note": "api measurement",
+        },
+    )
+    tx_measurement = response.json().get("measurement") or {}
+    report.check(
+        "转染读数保存成功",
+        response.status_code == 200
+        and tx_measurement.get("efficiency_avg") == 80.0
+        and tx_measurement.get("viability_avg") == 91.0
+        and tx_measurement.get("efficiency_values") == [80.0, 82.0, 78.0]
+        and tx_measurement.get("viability_values") == [90.0, 92.0]
+        and abs((tx_measurement.get("efficiency_rd") or 0) - 1 / 60) < 1e-9
+        and tx_measurement.get("efficiency_cv") == 0.025
+        and tx_measurement.get("efficiency_verdict") == "NORMAL"
+        and tx_measurement.get("group_label") == "6 孔板",
+        response.text[:300],
+    )
+    report.check(
+        "转染读数保留时间与小时数",
+        tx_measurement.get("measured_at") == "2026-12-30T10:00:00"
+        and tx_measurement.get("hours_after") == 48.0
+        and tx_measurement.get("method") == "flow"
+        and tx_measurement.get("operator") == "measure-api",
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/measurements",
+        timeout=10,
+    )
+    measurements = response.json()
+    report.check(
+        "转染读数列表可查",
+        response.status_code == 200
+        and measurements.get("count") == 1
+        and measurements["measurements"][0]["measurement_id"]
+        == tx_measurement.get("measurement_id"),
+        response.text[:200],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}", timeout=10
+    )
+    report.check(
+        "转染详情附带读数",
+        len((response.json().get("run") or {}).get("measurements") or []) == 1,
+        response.text[:200],
+    )
+    for bad_measure_payload, label in (
+        ({"group_id": tx_group_id}, "转染读数至少一项 400"),
+        (
+            {"group_id": tx_group_id, "efficiency_values": [101]},
+            "转染效率越界 400",
+        ),
+        (
+            {"group_id": tx_group_id, "efficiency_values": ["abc"]},
+            "转染效率非数字 400",
+        ),
+        (
+            {"group_id": 999999, "efficiency_values": [80]},
+            "转染读数分组不存在 400",
+        ),
+    ):
+        response = post(
+            f"/api/transfection/runs/{tx_run['run_id']}/measurements",
+            bad_measure_payload,
+        )
+        report.check(label, response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/transfection/runs/999999/measurements",
+        {"efficiency_values": [80]},
+    )
+    report.check("未知记录读数 404", response.status_code == 404, str(response.status_code))
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/card", timeout=10
+    )
+    report.check(
+        "转染操作卡可打印",
+        response.status_code == 200
+        and "text/html" in response.headers.get("Content-Type", "")
+        and "转染操作卡" in response.text
+        and "建议配制" in response.text
+        and "PEI" in response.text,
+        response.text[:160],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/labels/{tx_group_id}/dna",
+        timeout=10,
+    )
+    report.check(
+        "转染 DNA 管标签可下载",
+        response.status_code == 200
+        and response.headers.get("Content-Type", "").startswith("image/bmp")
+        and response.content[:2] == b"BM",
+        str(response.status_code),
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/labels/{tx_group_id}/pei",
+        timeout=10,
+    )
+    report.check(
+        "转染 PEI 管标签可下载",
+        response.status_code == 200 and response.content[:2] == b"BM",
+        str(response.status_code),
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/labels/{tx_group_id}/dna",
+        params={"download": 1},
+        timeout=10,
+    )
+    report.check(
+        "转染管标签支持附件下载",
+        response.status_code == 200
+        and "attachment" in response.headers.get("Content-Disposition", ""),
+        response.headers.get("Content-Disposition", ""),
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{tx_run['run_id']}/labels/{tx_group_id}/rna",
+        timeout=10,
+    )
+    report.check("未知管标签 400", response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/transfection/runs",
+        {**tx_record_payload, "create_output": False, "vessels": 1},
+    )
+    tx_recorded_no_output = response.json()
+    report.check(
+        "转染记录可不建输出批次",
+        response.status_code == 200
+        and tx_recorded_no_output.get("output_batch_id") is None
+        and (tx_recorded_no_output.get("run") or {}).get("output_batch_id") is None,
+        response.text[:200],
+    )
+    report.check(
+        "不建输出批次时不新增批次",
+        len(requests.get(f"{base}/api/batches", timeout=10).json()["batches"])
+        == before_tx_batches + 1,
+    )
+    response = post("/api/transfection/runs", {"vessel_label": "6 孔板"})
+    report.check("转染记录缺少来源批次 400", response.status_code == 400, response.text[:120])
+    response = post(
+        "/api/transfection/runs",
+        {**tx_record_payload, "batch_id": "NO-SUCH-BATCH"},
+    )
+    report.check("转染记录来源批次不存在 400", response.status_code == 400, response.text[:120])
+    response = requests.get(f"{base}/api/transfection/runs/999999", timeout=10)
+    report.check("未知转染记录 404", response.status_code == 404, str(response.status_code))
+
+    # 19. 转染实验方案：长表 CSV、共转染、计数更新、导出与 Web 页面
+    plan_csv = (
+        "condition_id,condition_label,cell_line,target_density_x1e6_per_ml,"
+        "seeded_volume_ml,medium_volume_ml,wells,complex_volume_ml,plasmid_name,"
+        "target_gene,dna_ug_per_million_cells,dna_stock_ug_per_ul\n"
+        "A,条件 A,HEK293,0.5,2,2,3,0.2,pGFP,GFP,0.5,1.0\n"
+        "A,条件 A,HEK293,0.5,2,2,3,0.2,pBFP,BFP,0.25,1.0\n"
+        "B,条件 B,HEK293,1.0,2,2,2,0.2,pGFP,GFP,0.5,1.0\n"
+    )
+    plan_payload = {
+        "name": "API 转染方案",
+        "planned_at": "2026-12-30",
+        "cell_line": "HEK293",
+        "operator": "plan-api",
+        "measured_density": 2.0,
+        "csv_text": plan_csv,
+        "pei_stock_mg_per_ml": 1.0,
+        "pei_dna_mass_ratio": 2.0,
+        "complex_volume_mode": "final",
+        "dna_diluent_share_percent": 50,
+        "overage_percent": 0,
+        "min_pipette_volume_ul": 1.0,
+    }
+    response = post("/api/transfection/plans", plan_payload)
+    created_plan = response.json()
+    plan_id = created_plan.get("plan_id")
+    plan_detail = created_plan.get("plan") or {}
+    plan_a = (plan_detail.get("conditions") or [{}])[0]
+    plan_a_calc = plan_a.get("calculation") or {}
+    report.check(
+        "转染方案创建并计算",
+        response.status_code == 200
+        and plan_id
+        and len(plan_detail.get("conditions") or []) == 2
+        and plan_a_calc.get("adjustment") == "dilute"
+        and plan_a_calc.get("cell_stock_volume_ml") == 1.5
+        and plan_a_calc.get("dna_ug_per_well_total") == 0.75
+        and plan_a_calc.get("pei_ug_per_well") == 1.5
+        and plan_detail.get("provisional") is False,
+        response.text[:300],
+    )
+    report.check(
+        "转染方案合计",
+        plan_detail["totals"]["wells"] == 5
+        and abs(plan_detail["totals"]["cell_stock_volume_ml"] - 3.5) < 1e-9
+        and abs(plan_detail["totals"]["dna_ug_prepared"] - 4.25) < 1e-9,
+        str(plan_detail.get("totals")),
+    )
+    response = requests.get(f"{base}/api/transfection/plans", timeout=10)
+    plan_list = response.json()
+    report.check(
+        "转染方案列表可查",
+        response.status_code == 200
+        and plan_list.get("count", 0) >= 1
+        and any(item.get("plan_id") == plan_id for item in plan_list.get("plans") or []),
+        str(plan_list)[:200],
+    )
+    response = requests.get(f"{base}/api/transfection/plans/{plan_id}", timeout=10)
+    report.check(
+        "转染方案详情可查",
+        response.status_code == 200
+        and (response.json().get("plan") or {}).get("name") == "API 转染方案",
+        response.text[:200],
+    )
+    response = requests.patch(
+        f"{base}/api/transfection/plans/{plan_id}",
+        json={"measured_density": 1.5},
+        timeout=10,
+    )
+    patched_plan = response.json().get("plan") or {}
+    report.check(
+        "转染方案计数更新后重算",
+        response.status_code == 200
+        and patched_plan["conditions"][0]["calculation"]["cell_stock_volume_ml"] == 2.0
+        and patched_plan["conditions"][0]["calculation"]["dna_ug_per_well_total"] == 0.75,
+        response.text[:200],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/plans/{plan_id}/export.csv", timeout=10
+    )
+    report.check(
+        "转染方案 CSV 可导出",
+        response.status_code == 200
+        and response.content.startswith(b"\xef\xbb\xbf")
+        and b"API " in response.content
+        and b"dna_stock_volume_ul_prepared" in response.content,
+        str(response.status_code),
+    )
+    response = requests.get(
+        f"{base}/api/transfection/plans/{plan_id}/export.xlsx", timeout=10
+    )
+    report.check(
+        "转染方案 XLSX 可导出",
+        response.status_code == 200
+        and "spreadsheetml" in response.headers.get("Content-Type", "")
+        and response.content[:2] == b"PK",
+        response.headers.get("Content-Type", ""),
+    )
+    response = requests.get(
+        f"{base}/api/transfection/plans/import-template.csv", timeout=10
+    )
+    report.check(
+        "转染方案导入模板可下载",
+        response.status_code == 200
+        and b"condition_id" in response.content
+        and b"dna_stock_ug_per_ul" in response.content,
+        str(response.status_code),
+    )
+    response = requests.get(f"{base}/transfection/plans", timeout=10)
+    report.check(
+        "转染方案列表页可打开",
+        response.status_code == 200
+        and "新建方案" in response.text
+        and "API 转染方案" in response.text,
+        response.text[:120],
+    )
+    response = requests.get(
+        f"{base}/transfection/plans/{plan_id}", timeout=10
+    )
+    report.check(
+        "转染方案详情页可打开",
+        response.status_code == 200
+        and "打开操作指导表" in response.text
+        and "条件 A" in response.text
+        and "导出 XLSX" in response.text
+        and "保存为转染记录" in response.text,
+        response.text[:120],
+    )
+    response = requests.get(
+        f"{base}/transfection/plans/{plan_id}/sheet", timeout=10
+    )
+    report.check(
+        "转染操作指导表页面可打开",
+        response.status_code == 200
+        and "转染操作指导表" in response.text
+        and response.text.count('class="tx-box"') == 2,
+        str(response.text.count('class="tx-box"')),
+    )
+    file_import_data = {
+        "name": "页面导入方案",
+        "planned_at": "2026-12-30",
+        "cell_line": "HEK293",
+        "operator": "web",
+        "measured_density": "2.0",
+        "pei_stock_mg_per_ml": "1.0",
+        "pei_dna_mass_ratio": "2.0",
+        "complex_volume_mode": "final",
+        "dna_diluent_share_percent": "50",
+        "overage_percent": "0",
+        "min_pipette_volume_ul": "1.0",
+    }
+    response = requests.post(
+        f"{base}/transfection/plans/import",
+        data=file_import_data,
+        files={"file": ("plan.csv", plan_csv.encode("utf-8"), "text/csv")},
+        allow_redirects=False,
+        timeout=10,
+    )
+    report.check(
+        "转染方案页面可上传 CSV 导入",
+        response.status_code == 302
+        and "/transfection/plans/" in response.headers.get("Location", ""),
+        f'{response.status_code} {response.headers.get("Location", "")}',
+    )
+    location = response.headers.get("Location", "")
+    if location:
+        response = requests.get(f"{base}{location}", timeout=10)
+        report.check(
+            "上传导入后进入方案详情",
+            response.status_code == 200 and "页面导入方案" in response.text,
+            str(response.status_code),
+        )
+    imported_plan_id = None
+    if "/transfection/plans/" in location:
+        try:
+            imported_plan_id = int(
+                location.split("/transfection/plans/")[1].split("?")[0]
+            )
+        except (IndexError, ValueError):
+            imported_plan_id = None
+    if imported_plan_id:
+        response = requests.post(
+            f"{base}/transfection/plans/{imported_plan_id}/run",
+            data={
+                "batch_id": source_batch_id,
+                "date": "2026-12-30",
+                "operator": "web-commit",
+                "note": "",
+                "dna_lot": "",
+                "pei_lot": "",
+                "create_output": "0",
+            },
+            allow_redirects=False,
+            timeout=10,
+        )
+        report.check(
+            "方案页面可保存为转染记录",
+            response.status_code == 302
+            and "recorded=1" in response.headers.get("Location", ""),
+            f'{response.status_code} {response.headers.get("Location", "")}',
+        )
+        response = requests.get(
+            f"{base}/transfection/plans/{imported_plan_id}", timeout=10
+        )
+        report.check(
+            "方案页面显示已保存",
+            response.status_code == 200
+            and "已保存为转染记录" in response.text,
+            response.text[:120],
+        )
+    response = requests.post(
+        f"{base}/transfection/plans/import",
+        data=file_import_data,
+        files={
+            "file": (
+                "bad.csv",
+                b"condition_id,plasmid_name\nA,pGFP\n",
+                "text/csv",
+            )
+        },
+        allow_redirects=False,
+        timeout=10,
+    )
+    report.check(
+        "转染方案导入错误回显",
+        response.status_code == 400 and "缺少必需列" in response.text,
+        f"{response.status_code} {response.text[:120]}",
+    )
+    response = post(
+        "/api/transfection/plans",
+        {"name": "缺细胞系", "csv_text": plan_csv},
+    )
+    report.check("转染方案缺细胞系 400", response.status_code == 400, response.text[:120])
+    response = post("/api/transfection/plans", {"name": "空内容"})
+    report.check("转染方案缺 CSV 400", response.status_code == 400, response.text[:120])
+    response = requests.get(f"{base}/api/transfection/plans/999999", timeout=10)
+    report.check("未知转染方案 404", response.status_code == 404, str(response.status_code))
+    response = requests.get(
+        f"{base}/api/transfection/plans/{plan_id}/export.xlsx",
+        timeout=10,
+        params={},
+    )
+    report.check("转染方案导出仍可读", response.status_code == 200)
+    before_commit_batches = len(
+        requests.get(f"{base}/api/batches", timeout=10).json()["batches"]
+    )
+    response = post(
+        f"/api/transfection/plans/{plan_id}/run",
+        {
+            "batch_id": source_batch_id,
+            "date": "2026-12-30",
+            "operator": "plan-commit",
+            "note": "from plan",
+            "create_output": True,
+        },
+    )
+    committed = response.json()
+    committed_run = committed.get("run") or {}
+    committed_plan = committed.get("plan") or {}
+    report.check(
+        "转染方案可保存为转染记录",
+        response.status_code == 200
+        and committed.get("recorded") is True
+        and committed.get("run_id")
+        and committed.get("action_id")
+        and committed_run.get("vessel_label") == "API 转染方案"
+        and len(committed_run.get("groups") or []) == 2
+        and len(
+            (committed_run.get("groups") or [{}])[0]
+            .get("inputs", {})
+            .get("plasmids")
+            or []
+        )
+        == 2,
+        response.text[:300],
+    )
+    report.check(
+        "方案转记录保留共转染与细胞调整快照",
+        committed_run["groups"][0]["recipe"]["plan_calculation"]["adjustment"]
+        == "dilute"
+        and committed_run["groups"][0]["recipe"]["plan_calculation"][
+            "dna_ug_per_well_total"
+        ]
+        == 0.75
+        and committed_run["groups"][0]["recipe"]["prepared"]["dna_volume_ul"]
+        > 0
+        and committed_run.get("batch", {}).get("batch_id") == source_batch_id,
+        str(committed_run.get("groups", [{}])[0].get("recipe"))[:200],
+    )
+    report.check(
+        "方案保存后生成输出批次",
+        bool(committed.get("output_batch_id"))
+        and committed_run.get("output_batch")
+        and len(
+            requests.get(f"{base}/api/batches", timeout=10).json()["batches"]
+        )
+        == before_commit_batches + 1,
+        str(committed.get("output_batch_id")),
+    )
+    report.check(
+        "方案保存后标记已记录",
+        committed_plan.get("run_id") == committed.get("run_id")
+        and committed_plan.get("status") == "RECORDED",
+        str(committed_plan)[:160],
+    )
+    response = requests.get(
+        f"{base}/transfection/plans/{plan_id}", timeout=10
+    )
+    report.check(
+        "方案详情页显示已保存状态",
+        response.status_code == 200
+        and "已保存为转染记录" in response.text
+        and "查看转染操作卡" in response.text,
+        response.text[:160],
+    )
+    response = requests.get(
+        f"{base}/api/transfection/runs/{committed.get('run_id')}", timeout=10
+    )
+    committed_run_detail = response.json().get("run") or {}
+    report.check(
+        "方案转出的转染记录可查",
+        response.status_code == 200
+        and len(committed_run_detail.get("groups") or []) == 2
+        and committed_run_detail.get("config", {}).get("source")
+        == "transfection_plan"
+        and committed_run_detail.get("config", {}).get("plan_id") == plan_id,
+        response.text[:200],
+    )
+    response = post(
+        f"/api/transfection/plans/{plan_id}/run",
+        {"batch_id": source_batch_id},
+    )
+    report.check("方案不能重复保存", response.status_code == 400, response.text[:120])
+    response = requests.patch(
+        f"{base}/api/transfection/plans/{plan_id}",
+        json={"measured_density": 2.5},
+        timeout=10,
+    )
+    report.check("已记录方案不可再修改", response.status_code == 400, response.text[:120])
 
     return report.summary()
 
