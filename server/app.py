@@ -32,6 +32,7 @@ import math
 import os
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from flask import Flask, abort, jsonify, redirect, request, send_file, url_for
 
@@ -51,6 +52,9 @@ import transfection_card
 import transfection_plan
 import transfection_plan_export
 import transfection_plan_page
+import project
+import project_page
+import transfection_process_page
 
 log = logging.getLogger(__name__)
 
@@ -718,6 +722,7 @@ def index():
     return (
         "Welcome to SplitMate!<br>"
         '<a href="/settings">工艺设置</a> · '
+        '<a href="/projects">CHO 项目</a> · '
         '<a href="/transfection/plans">转染实验方案</a> · '
         '<a href="/api/health">健康检查</a> · '
         "说明见 docs/plan.md"
@@ -1470,6 +1475,23 @@ def _plan_defaults(on_date=None) -> dict:
     }
 
 
+def _web_home_url() -> str:
+    """主界面（Flet 网页客户端）地址；服务端页面上的「返回首页」应回到这里。
+
+    服务端页面跑在 API 端口（默认 8010），主界面在网页端口（默认 8550）。
+    可用 SPLITEMATE_WEB_URL 显式覆盖（例如反代场景）。
+    """
+    explicit = os.environ.get("SPLITEMATE_WEB_URL", "").strip()
+    if explicit:
+        return explicit.rstrip("/") + "/"
+    parts = urlsplit(request.host_url)
+    host = parts.hostname or "127.0.0.1"
+    if ":" in host:
+        host = f"[{host}]"
+    port = os.environ.get("SPLITEMATE_WEB_PORT", "8550").strip() or "8550"
+    return f"{parts.scheme or 'http'}://{host}:{port}/"
+
+
 def _decode_csv_bytes(data: bytes) -> str:
     if len(data) > 5 * 1024 * 1024:
         raise ValueError("CSV 文件过大（上限 5 MB）")
@@ -1481,8 +1503,8 @@ def _decode_csv_bytes(data: bytes) -> str:
     raise ValueError("CSV 文件编码无法识别，请另存为 UTF-8 或 GBK 编码后再导入")
 
 
-def _read_uploaded_csv(fallback_text: str = "") -> str:
-    uploaded = request.files.get("file")
+def _read_uploaded_csv(fallback_text: str = "", field_name: str = "file") -> str:
+    uploaded = request.files.get(field_name)
     if uploaded is not None and uploaded.filename:
         data = uploaded.read()
         if data:
@@ -1491,9 +1513,14 @@ def _read_uploaded_csv(fallback_text: str = "") -> str:
 
 
 def _get_computed_plan(plan_id: int):
-    plan = get_db().get_transfection_plan(plan_id)
+    database = get_db()
+    plan = database.get_transfection_plan(plan_id)
     if plan is None:
         return None
+    if plan.get("project_id"):
+        plan["project"] = database.get_project(plan["project_id"])
+    if plan.get("group_id"):
+        plan["group"] = database.get_project_group(plan["group_id"])
     return transfection_plan.compute_plan(plan)
 
 
@@ -1647,6 +1674,108 @@ def _commit_plan_to_run(plan_id: int, payload: dict) -> dict:
     }
 
 
+@app.get("/projects")
+def project_list_page():
+    database = get_db()
+    return project_page.render_projects(
+        database.list_projects(limit=200), home_url=_web_home_url()
+    )
+
+
+@app.get("/projects/new")
+def project_new_page():
+    return project_page.render_new(
+        project.project_form_defaults(), home_url=_web_home_url()
+    )
+
+
+@app.post("/projects/new")
+def project_create_page():
+    form_payload = dict(request.form)
+    try:
+        form_payload["design_csv"] = _read_uploaded_csv(
+            form_payload.get("design_csv", ""), field_name="design_file"
+        )
+        project_fields, groups = project.parse_project_form(form_payload)
+        database = get_db()
+        created = database.create_project(**project_fields, groups=groups)
+        project_row = database.get_project(created["project_id"])
+        group_rows = database.list_project_groups(created["project_id"])
+        if project_fields.get("design_csv", "").strip() and group_rows:
+            project.create_plan_for_group(database, project_row, group_rows[0])
+        return redirect(
+            url_for(
+                "project_detail_page",
+                project_id=created["project_id"],
+                created=1,
+            )
+        )
+    except ValueError as exc:
+        return (
+            project_page.render_new(
+                form_payload, error=str(exc), home_url=_web_home_url()
+            ),
+            400,
+        )
+
+
+@app.get("/projects/<int:project_id>")
+def project_detail_page(project_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    if project_row is None:
+        abort(404, description="项目不存在")
+    groups = database.list_project_groups(project_id)
+    plans = database.list_transfection_plans(limit=200, project_id=project_id)
+    try:
+        design_rows = project.parse_design_csv(project_row.get("design_csv") or "")
+    except ValueError:
+        design_rows = []
+    message = None
+    if request.args.get("created"):
+        message = "项目已创建，第 1 组方案已生成"
+    return project_page.render_detail(
+        project_row,
+        groups,
+        plans,
+        design_rows,
+        message=message,
+        home_url=_web_home_url(),
+    )
+
+
+@app.post("/projects/<int:project_id>/groups/<int:group_id>/plan")
+def project_group_plan_page(project_id: int, group_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    group = database.get_project_group(group_id)
+    if project_row is None or group is None or int(group["project_id"]) != int(project_id):
+        abort(404, description="项目或实验组不存在")
+    try:
+        plan_id = project.create_plan_for_group(database, project_row, group)
+    except ValueError as exc:
+        groups = database.list_project_groups(project_id)
+        plans = database.list_transfection_plans(limit=200, project_id=project_id)
+        try:
+            design_rows = project.parse_design_csv(project_row.get("design_csv") or "")
+        except ValueError:
+            design_rows = []
+        return (
+            project_page.render_detail(
+                project_row,
+                groups,
+                plans,
+                design_rows,
+                error=str(exc),
+                home_url=_web_home_url(),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_plan_detail_page", plan_id=plan_id, saved=1)
+    )
+
+
 @app.get("/transfection/plans")
 def transfection_plan_list_page():
     database = get_db()
@@ -1655,7 +1784,9 @@ def transfection_plan_list_page():
     except ValueError:
         defaults = dict(transfection_plan.PLAN_DEFAULT_SETTINGS)
     return transfection_plan_page.render_list(
-        database.list_transfection_plans(limit=200), defaults
+        database.list_transfection_plans(limit=200),
+        defaults,
+        home_url=_web_home_url(),
     )
 
 
@@ -1678,6 +1809,10 @@ def transfection_plan_import_page():
             measured_density=plan["measured_density"],
             measured_at=plan["measured_at"],
             stock_volume_ml=plan["stock_volume_ml"],
+            project_id=plan.get("project_id"),
+            group_id=plan.get("group_id"),
+            vessel_type=plan.get("vessel_type") or "plate",
+            seeded_volume_ml=plan.get("seeded_volume_ml"),
             settings=plan["settings"],
             conditions=plan["conditions"],
         )
@@ -1700,6 +1835,7 @@ def transfection_plan_import_page():
                 defaults,
                 error=str(exc),
                 form=form_payload,
+                home_url=_web_home_url(),
             ),
             400,
         )
@@ -1722,6 +1858,45 @@ def transfection_plan_detail_page(plan_id: int):
     batches = get_db().list_batches(limit=200)
     return transfection_plan_page.render_detail(
         plan, message=message, batches=batches
+    )
+
+
+@app.get("/transfection/plans/<int:plan_id>/process")
+def transfection_plan_process_page(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    process_rows = get_db().list_transfection_process(plan_id)
+    message = "过程读数已保存" if request.args.get("saved") else None
+    return transfection_process_page.render(
+        plan, process_rows, message=message
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/process")
+def transfection_plan_process_save(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    database = get_db()
+    try:
+        rows = transfection_process_page.parse_process_form(
+            request.form, plan.get("conditions") or []
+        )
+        database.upsert_transfection_process_rows(
+            plan_id, plan.get("group_id"), rows
+        )
+    except ValueError as exc:
+        return (
+            transfection_process_page.render(
+                plan,
+                database.list_transfection_process(plan_id),
+                error=str(exc),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_plan_process_page", plan_id=plan_id, saved=1)
     )
 
 
@@ -1883,6 +2058,10 @@ def create_transfection_plan():
         measured_density=plan["measured_density"],
         measured_at=plan["measured_at"],
         stock_volume_ml=plan["stock_volume_ml"],
+        project_id=plan.get("project_id"),
+        group_id=plan.get("group_id"),
+        vessel_type=plan.get("vessel_type") or "plate",
+        seeded_volume_ml=plan.get("seeded_volume_ml"),
         settings=plan["settings"],
         conditions=plan["conditions"],
     )
@@ -1962,6 +2141,7 @@ def export_transfection_plan_xlsx(plan_id: int):
     plan = _get_computed_plan(plan_id)
     if plan is None:
         return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    plan["process"] = get_db().list_transfection_process(plan_id)
     data = transfection_plan_export.xlsx_bytes(plan)
     return send_file(
         io.BytesIO(data),
@@ -2727,6 +2907,7 @@ def _render_settings(
         preview=_config_preview(config, on_date),
         message=message,
         error=error,
+        home_url=_web_home_url(),
     )
     return html, status
 

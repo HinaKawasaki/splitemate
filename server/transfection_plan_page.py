@@ -83,6 +83,9 @@ body { margin: 0; background: #eef0f3; color: #111;
                 font-size: 7.5pt; gap: 4mm; }
 .sheet-header b { font-size: 10pt; }
 .sheet-header .mark { color: #a15c00; }
+.sheet-sop { font-size: 6.2pt; line-height: 1.25; border-bottom: 1px solid #ddd;
+             padding-bottom: 1mm; margin-bottom: 1.5mm; }
+.sheet-sop b { font-weight: 700; }
 .boxes { flex: 1; display: grid; grid-template-columns: 1fr 1fr;
          grid-template-rows: repeat(3, 1fr); gap: 2mm; min-height: 0; }
 .tx-box { border: 1px solid #333; padding: 1.5mm; overflow: hidden;
@@ -148,12 +151,24 @@ def _mode_options(current: str) -> str:
     labels = (
         ("final", "最终总体积（含 DNA/PEI）"),
         ("per_tube", "每管各加的稀释液"),
+        ("per_tube_final", "每管最终体积（含母液）"),
     )
     return "".join(
         f'<option value="{key}"'
         f'{" selected" if str(current) == key else ""}>{_e(label)}</option>'
         for key, label in labels
     )
+
+
+COMPLEX_MODE_LABELS = {
+    "final": "最终总体积（含 DNA/PEI）",
+    "per_tube": "每管各加的稀释液",
+    "per_tube_final": "每管最终体积（含母液）",
+}
+
+
+def _vessel_unit(plan: dict) -> str:
+    return "管" if str(plan.get("vessel_type") or "plate") == "tube" else "孔"
 
 
 def _condition_title(label, condition_id) -> str:
@@ -193,6 +208,7 @@ def render_list(
     message: str | None = None,
     error: str | None = None,
     form: dict | None = None,
+    home_url: str = "/",
 ) -> str:
     today = dt.date.today().isoformat()
     form = form or {}
@@ -250,7 +266,9 @@ def render_list(
     按每 10⁶ 细胞计算实际 DNA → 打开独立操作指导表或导出 CSV/XLSX。
   </p>
   <p class="actions">
-    <a class="btn secondary" href="/">返回首页</a>
+    <a class="btn secondary" href="{_e(home_url)}">返回首页</a>
+    <a class="btn" href="/projects/new">新建 CHO 项目</a>
+    <a class="btn secondary" href="/projects">项目列表</a>
     <a class="btn secondary" href="/settings">工艺设置</a>
     <a class="btn secondary" href="/api/transfection/plans/import-template.csv"
        download>下载长表 CSV 模板</a>
@@ -315,6 +333,9 @@ def _condition_card(condition: dict, plan: dict) -> str:
     calc = condition.get("calculation") or {}
     label = condition.get("label") or condition.get("condition_id")
     title = _condition_title(label, condition.get("condition_id"))
+    unit = _vessel_unit(plan)
+    batch_id = str(condition.get("batch_id") or "").strip()
+    batch_html = f" · {_e(batch_id)}" if batch_id else ""
     adjustment = ADJUSTMENT_LABELS.get(
         str(calc.get("adjustment") or ""), str(calc.get("adjustment") or "")
     )
@@ -348,37 +369,38 @@ def _condition_card(condition: dict, plan: dict) -> str:
     return f"""
 <div class="card condition">
   <h3>{_e(title)} <span class="small">· {_e(condition.get("condition_id"))}
-  · {_e(condition.get("cell_line"))}</span></h3>
+  · {_e(condition.get("cell_line"))}{batch_html}</span></h3>
   <div class="totals">
     <div>密度调整<b>{_e(adjustment)}</b></div>
     <div>工作密度<b>{_n(calc.get("working_density"))} ×10⁶/mL</b></div>
-    <div>每孔细胞数<b>{_cells(calc.get("cells_per_well"))}</b></div>
+    <div>每{unit}细胞数<b>{_cells(calc.get("cells_per_well"))}</b></div>
     <div>细胞悬液取用量<b>{_n(calc.get("cell_stock_volume_ml"))} mL</b></div>
     <div>补液/重悬<b>{_n(calc.get("medium_to_add_ml"))} mL</b></div>
     <div>去上清<b>{_n(calc.get("supernatant_removed_ml"))} mL</b></div>
     <div>宿主培养基合计<b>{_n(calc.get("host_medium_total_ml"))} mL</b></div>
-    <div>最终体积/孔<b>{_n(calc.get("final_volume_ul_per_well"))} µL</b></div>
+    <div>最终体积/{unit}<b>{_n(calc.get("final_volume_ul_per_well"))} µL</b></div>
   </div>
   <p class="small">
     目标密度 {_n(condition.get("target_density"))} ×10⁶/mL ·
-    每孔接种 {_n(condition.get("seeded_volume_ml"))} mL ·
-    {int(condition.get("wells") or 0)} 孔 ·
-    每孔培养基 {_n(condition.get("medium_volume_ml"))} mL ·
-    复合物体积 {_n(condition.get("complex_volume_ml"))} mL（{_e(condition.get("complex_volume_mode"))}）
+    每{unit}细胞悬液 {_n(condition.get("seeded_volume_ml"))} mL ·
+    {int(condition.get("wells") or 0)} {unit} ·
+    每{unit}培养基 {_n(condition.get("medium_volume_ml"))} mL ·
+    复合物体积 {_n(condition.get("complex_volume_ml"))} mL
+    （{_e(COMPLEX_MODE_LABELS.get(str(condition.get("complex_volume_mode")), condition.get("complex_volume_mode")))}）
   </p>
   <table>
     <thead><tr><th>质粒</th><th>目的基因</th><th>µg/10⁶ cells</th>
-      <th>实际 µg/孔</th><th>母液</th><th>母液 µL/孔</th>
+      <th>实际 µg/{unit}</th><th>母液</th><th>母液 µL/{unit}</th>
       <th>实际 µg（含余量）</th><th>母液 µL（含余量）</th></tr></thead>
     <tbody>{' '.join(plasmid_rows)}</tbody>
   </table>
   <p class="small">
-    总 DNA {_n(calc.get("dna_ug_per_well_total"))} µg/孔，
+    总 DNA {_n(calc.get("dna_ug_per_well_total"))} µg/{unit}，
     建议配制 {_n(calc.get("dna_ug_prepared_total"))} µg；
     DNA 管稀释液 {_n(calc.get("dna_tube_diluent_ul_prepared"))} µL，
     质粒稀释倍数 {_n(calc.get("dna_dilution_factor"))}（稀释液/母液 {_n(calc.get("dna_diluent_to_stock_ratio"))}）；
-    PEI {_n(calc.get("pei_ug_per_well"))} µg/孔、
-    {_n(calc.get("pei_volume_ul_per_well"))} µL/孔，
+    PEI {_n(calc.get("pei_ug_per_well"))} µg/{unit}、
+    {_n(calc.get("pei_volume_ul_per_well"))} µL/{unit}，
     建议配制 PEI {_n(calc.get("pei_ug_prepared"))} µg、
     PEI 管稀释液 {_n(calc.get("pei_tube_diluent_ul_prepared"))} µL。
   </p>
@@ -399,6 +421,38 @@ def render_detail(
     totals = plan.get("totals") or {}
     status = "已保存为转染记录" if plan.get("run_id") else "待执行"
     measured = plan.get("measured_density")
+    unit = _vessel_unit(plan)
+    project = plan.get("project") or {}
+    group = plan.get("group") or {}
+    group_batch_ids = group.get("batch_ids") or []
+    project_link = (
+        f'<a class="btn secondary" href="/projects/{int(plan["project_id"])}">项目</a>'
+        if plan.get("project_id")
+        else ""
+    )
+    batch_range = ""
+    if group_batch_ids:
+        batch_range = (
+            f"{group_batch_ids[0]}"
+            + (f" – {group_batch_ids[-1]}" if len(group_batch_ids) > 1 else "")
+        )
+    group_card = ""
+    if project or group:
+        group_card = f"""
+  <div class="card">
+    <h2>项目与实验组</h2>
+    <div class="grid">
+      <div><span class="small">项目</span><br>{_e(project.get("name")) or "-"}</div>
+      <div><span class="small">细胞系</span><br>{_e(project.get("cell_line")) or "-"}</div>
+      <div><span class="small">实验组</span><br>{_e(group.get("group_no")) or "-"}</div>
+      <div><span class="small">计划日期</span><br>{_e(group.get("planned_date")) or "-"}</div>
+      <div><span class="small">细胞代次</span><br>{_e(group.get("cell_passage")) or "-"}</div>
+      <div><span class="small">培养基批号</span><br>{_e(group.get("media_lot")) or "-"}</div>
+      <div><span class="small">摇床</span><br>{_e(group.get("shaker")) or "-"}</div>
+      <div><span class="small">批次号</span><br>{_e(batch_range) or "-"}</div>
+    </div>
+  </div>
+"""
     batches = batches or []
     recorded = bool(plan.get("run_id"))
     can_commit = (
@@ -519,8 +573,10 @@ def render_detail(
   <h1>方案 #{plan_id} · {_e(plan.get("name"))}</h1>
   <p class="actions">
     <a class="btn secondary" href="/transfection/plans">返回方案列表</a>
+    {project_link}
     <a class="btn" target="_blank" rel="noopener"
        href="/transfection/plans/{plan_id}/sheet">打开操作指导表（新页面）</a>
+    <a class="btn secondary" href="/transfection/plans/{plan_id}/process">转染过程追踪</a>
     <a class="btn secondary" href="/api/transfection/plans/{plan_id}/export.csv">导出 CSV</a>
     <a class="btn secondary" href="/api/transfection/plans/{plan_id}/export.xlsx">导出 XLSX</a>
     <a class="btn secondary" href="/api/transfection/plans/import-template.csv"
@@ -528,6 +584,7 @@ def render_detail(
   </p>
   {_banner(message, error)}
   {warning_html}
+  {group_card}
 
   <div class="card">
     <h2>基本信息</h2>
@@ -540,10 +597,12 @@ def render_detail(
       <div><span class="small">计数时间</span><br>{_e(plan.get("measured_at")) or "-"}</div>
       <div><span class="small">可用悬液</span><br>{_n(plan.get("stock_volume_ml"))} mL</div>
       <div><span class="small">转染记录</span><br>{_e(plan.get("run_id")) or "-"}</div>
+      <div><span class="small">容器</span><br>{_e(project.get("vessel_label") or ("生物反应管" if str(plan.get("vessel_type")) == "tube" else "孔板"))}</div>
+      <div><span class="small">每{unit}细胞悬液</span><br>{_n(plan.get("seeded_volume_ml"))} mL</div>
     </div>
     <p class="hint">方案级默认参数：PEI 母液 {_e(settings.get("pei_stock_mg_per_ml"))} mg/mL；
       PEI:DNA {_e(settings.get("pei_dna_mass_ratio"))}；
-      口径 {_e(settings.get("complex_volume_mode"))}；
+      口径 {_e(COMPLEX_MODE_LABELS.get(str(settings.get("complex_volume_mode")), settings.get("complex_volume_mode")))}；
       DNA 管比例 {_e(settings.get("dna_diluent_share_percent"))}%；
       余量 {_e(settings.get("overage_percent"))}%；
       移液下限 {_e(settings.get("min_pipette_volume_ul"))} µL。</p>
@@ -574,7 +633,7 @@ def render_detail(
     <h2>总量</h2>
     <div class="totals">
       <div>条件数<b>{int(totals.get("condition_count") or 0)}</b></div>
-      <div>总孔数<b>{int(totals.get("wells") or 0)}</b></div>
+      <div>总{unit}数<b>{int(totals.get("wells") or 0)}</b></div>
       <div>建议准备细胞<b>{_cells(totals.get("cells_prepared"))}</b></div>
       <div>细胞悬液需求<b>{_n(totals.get("cell_stock_volume_ml"))} mL</b></div>
       <div>可用悬液<b>{_n(totals.get("stock_volume_available_ml"))} mL</b></div>
@@ -629,7 +688,10 @@ def _sheet_box(condition: dict, plan: dict) -> str:
     calc = condition.get("calculation") or {}
     label = condition.get("label") or condition.get("condition_id")
     title = _condition_title(label, condition.get("condition_id"))
+    unit = _vessel_unit(plan)
     cell_line = condition.get("cell_line") or plan.get("cell_line") or ""
+    batch_id = str(condition.get("batch_id") or "").strip()
+    batch_html = f" · {_e(batch_id)}" if batch_id else ""
     error = calc.get("error")
     if error:
         return (
@@ -662,7 +724,11 @@ def _sheet_box(condition: dict, plan: dict) -> str:
     adjustment_label = ADJUSTMENT_LABELS.get(
         str(calc.get("adjustment") or ""), str(calc.get("adjustment") or "")
     )
-    provisional_mark = " · 待计数（按目标暂算）" if calc.get("provisional") else ""
+    provisional_mark = (
+        " · 待计数（按目标暂算）"
+        if calc.get("provisional") and calc.get("adjustment") != "count_missing"
+        else ""
+    )
     box_class = (
         "tx-box compact"
         if len(calc.get("plasmids") or []) > 2 or len(warnings) > 2
@@ -670,21 +736,21 @@ def _sheet_box(condition: dict, plan: dict) -> str:
     )
     return f"""
 <div class="{box_class}">
-  <div class="tx-title"><span>{_e(title)}</span>
+  <div class="tx-title"><span>{_e(title)}{batch_html}</span>
     <span class="cell">{_e(cell_line)}</span></div>
   <div class="tx-line"><b>{_e(adjustment_label)}</b>{provisional_mark} ·
-    {int(condition.get("wells") or 0)} 孔 · 目标 {_n(calc.get("target_density"))}×10⁶/mL
+    {int(condition.get("wells") or 0)} {unit} · 目标 {_n(calc.get("target_density"))}×10⁶/mL
   </div>
   <div class="tx-line">{_e(_cell_adjustment_text(calc))}</div>
-  <div class="tx-line">每孔 {_cells(calc.get("cells_per_well"))} cells，
-    接种 {_n(condition.get("seeded_volume_ml"))} mL/孔；
-    宿主培养基 {_n(condition.get("medium_volume_ml"))} mL/孔
+  <div class="tx-line">每{unit} {_cells(calc.get("cells_per_well"))} cells，
+    细胞悬液 {_n(condition.get("seeded_volume_ml"))} mL/{unit}；
+    宿主培养基 {_n(condition.get("medium_volume_ml"))} mL/{unit}
     （含余量 {_n(calc.get("medium_prepared_total_ml"))} mL/条件，
-    合计含补液 {_n(calc.get("host_medium_total_ml"))} mL）
+    合计 {_n(calc.get("host_medium_total_ml"))} mL）
   </div>
   <table class="tx-plasmids">
-    <thead><tr><th>质粒 / 目的基因</th><th>实际/孔</th>
-      <th>母液/孔</th><th>母液配制</th></tr></thead>
+    <thead><tr><th>质粒 / 目的基因</th><th>实际/{unit}</th>
+      <th>母液/{unit}</th><th>母液配制</th></tr></thead>
     <tbody>{plasmid_rows}</tbody>
   </table>
   <div class="tx-line"><b>DNA 管</b>：母液 {_n(calc.get("dna_stock_volume_ul_prepared_total"))} µL
@@ -693,8 +759,8 @@ def _sheet_box(condition: dict, plan: dict) -> str:
     质粒稀释倍数 {_n(calc.get("dna_dilution_factor"))}
   </div>
   <div class="tx-line"><b>PEI</b>：{_n(condition.get("pei_dna_mass_ratio"))}:1 ·
-    {_n(calc.get("pei_ug_per_well"))} µg/孔 /
-    {_n(calc.get("pei_volume_ul_per_well"))} µL/孔；
+    {_n(calc.get("pei_ug_per_well"))} µg/{unit} /
+    {_n(calc.get("pei_volume_ul_per_well"))} µL/{unit}；
     PEI 管 {_n(calc.get("pei_volume_ul_prepared"))} µL + 稀释液
     {_n(calc.get("pei_tube_diluent_ul_prepared"))} µL（含余量）
   </div>
@@ -710,6 +776,44 @@ def _sheet_box(condition: dict, plan: dict) -> str:
 def render_sheet(plan: dict) -> str:
     conditions = plan.get("conditions") or []
     total_pages = max(1, (len(conditions) + 5) // 6)
+    project = plan.get("project") or {}
+    group = plan.get("group") or {}
+    group_bits = []
+    if group:
+        group_bits.append(f"第{int(group.get('group_no') or 0)}组")
+        for field, label in (
+            ("cell_passage", "代次"),
+            ("media_lot", "培养基"),
+            ("shaker", "摇床"),
+        ):
+            if group.get(field):
+                group_bits.append(f"{label} {group[field]}")
+    group_text = " · ".join(group_bits)
+    sop_text = str(plan.get("note") or project.get("fixed_sop") or "").strip()
+    feed_text = ""
+    if project and conditions:
+        feed_ratio = project.get("feed_ratio")
+        if feed_ratio is not None:
+            first_calc = conditions[0].get("calculation") or {}
+            seeded = plan.get("seeded_volume_ml")
+            if seeded is None:
+                seeded = conditions[0].get("seeded_volume_ml") or 0
+            final_ml = float(first_calc.get("final_volume_ul_per_well") or 0) / 1000.0
+            feed_ml = (float(seeded) + final_ml) * float(feed_ratio)
+            feed_text = (
+                f"24 h 补料 {feed_ml:g} mL/管（总体积的 {float(feed_ratio) * 100:g}%）；"
+                f"{float(project.get('harvest_days') or 7):g} D 收获"
+            )
+    sop_html = ""
+    if group_text or sop_text or feed_text:
+        parts = []
+        if group_text:
+            parts.append(f"<b>本组</b>：{_e(group_text)}")
+        if sop_text:
+            parts.append(f"<b>固定 SOP</b>：{_e(sop_text)}")
+        if feed_text:
+            parts.append(_e(feed_text))
+        sop_html = '<div class="sheet-sop">' + "　".join(parts) + "</div>"
     page_parts = []
     for page_index in range(total_pages):
         chunk = conditions[page_index * 6 : page_index * 6 + 6]
@@ -728,6 +832,7 @@ def render_sheet(plan: dict) -> str:
             f'<b>转染操作指导表</b> · {_e(plan.get("name"))}</div>'
             f'<div>{_e(plan.get("planned_at"))} · {_e(plan.get("cell_line"))} · '
             f'第 {page_index + 1}/{total_pages} 页 {mark_text}</div></div>'
+            f"{sop_html}"
             f'<div class="boxes">{boxes}</div>'
             "</div>"
         )

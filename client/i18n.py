@@ -179,6 +179,7 @@ EN: dict[str, str] = {
     "复合物体积口径": "Complex-volume convention",
     "最终总体积（含 DNA/PEI）": "Final total volume (incl. DNA/PEI)",
     "每管各加的稀释液": "Diluent added to each tube",
+    "每管最终体积（含母液）": "Final volume per tube (with stock)",
     "DNA 管稀释液比例（%）": "DNA-tube diluent share (%)",
     "移液下限（µL）": "Min pipette volume (µL)",
     "一板多组（可选）": "Multiple groups on one plate (optional)",
@@ -202,14 +203,15 @@ EN: dict[str, str] = {
     "各组按自己的配方单独配制；总量只用于核对。": (
         "Each group is prepared separately; totals are for checking only."
     ),
-    "「最终总体积」已包含 DNA/PEI 本身体积；「每管稀释液」是 DNA 管与 PEI 管各加的稀释液。PEI:DNA 是质量比，例如 2 表示每 1 µg DNA 配 2 µg PEI。": (
+    "「最终总体积」已包含 DNA/PEI 本身体积；「每管稀释液」是 DNA 管与 PEI 管各加的稀释液；「每管最终体积」是两管各自达到的最终体积（含母液）。PEI:DNA 是质量比，例如 2 表示每 1 µg DNA 配 2 µg PEI。": (
         "“Final total volume” includes the DNA/PEI volumes themselves; "
-        "“diluent per tube” is added to each tube. PEI:DNA is a mass ratio; "
-        "2 means 2 µg PEI per 1 µg DNA."
+        "“diluent per tube” is added to each tube; “final volume per tube” "
+        "is the final volume of each tube including stock. PEI:DNA is a mass "
+        "ratio; 2 means 2 µg PEI per 1 µg DNA."
     ),
-    "这些是转染计算器的预填值；复合物体积口径填 final 或 per_tube。": (
+    "这些是转染计算器的预填值；复合物体积口径填 final、per_tube 或 per_tube_final。": (
         "These prefill the transfection calculator; the complex-volume convention "
-        "is final or per_tube."
+        "is final, per_tube or per_tube_final."
     ),
     "来源细胞批次": "Source cell batch",
     "（选择来源批次）": "(choose source batch)",
@@ -241,6 +243,7 @@ EN: dict[str, str] = {
     "测量备注": "Measurement note",
     "转染效率与存活率": "Efficiency and viability",
     "转染实验方案（新页面）": "Transfection plans (new page)",
+    "CHO 项目（新页面）": "CHO projects (new page)",
     "保存效率/存活率": "Save efficiency/viability",
     "打开操作卡": "Open work card",
     "DNA 管标签": "DNA tube label",

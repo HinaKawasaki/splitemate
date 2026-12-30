@@ -19,7 +19,9 @@
 * 复合物体积用 mL，含义由 ``complex_volume_mode`` 决定：
   - ``final``（默认）：每孔混合后的**最终总体积**，已包含 DNA 与 PEI 本身体积；
   - ``per_tube``：DNA 管和 PEI 管**各加**的稀释液体积。
-  两种口径的最终体积都在返回值里显式给出（``final_volume_ul``），
+  - ``per_tube_final``：DNA 管和 PEI 管**各自达到的最终体积**（含母液），
+    两管混合后总复合物体积为两倍；例如 0.5 mL 即每管最终 500 µL、混合后 1 mL。
+  三种口径的最终体积都在返回值里显式给出（``final_volume_ul``），
   避免「复合物体积到底含不含母液」的歧义；
 * 损耗余量用 %；按孔数等比放大所有组分，0 表示不放大。
 
@@ -43,8 +45,8 @@ from __future__ import annotations
 
 import math
 
-# 复合物体积口径：最终总体积（含母液） / 每管稀释液体积。
-COMPLEX_VOLUME_MODES = ("final", "per_tube")
+# 复合物体积口径：最终总体积（含母液） / 每管稀释液体积 / 每管最终体积（含母液）。
+COMPLEX_VOLUME_MODES = ("final", "per_tube", "per_tube_final")
 
 # 常用板型示例配方；只在请求显式给定 preset 时使用。
 PLATE_PRESETS = {
@@ -236,7 +238,8 @@ def defaults_from_config(config: dict | None) -> dict:
             mode = str(raw).strip().lower()
             if mode not in COMPLEX_VOLUME_MODES:
                 raise TransfectionInputError(
-                    f"复合物体积口径 complex_volume_mode 只能是 final 或 per_tube：{raw!r}"
+                    "复合物体积口径 complex_volume_mode 只能是 final、per_tube "
+                    f"或 per_tube_final：{raw!r}"
                 )
             result[field] = mode
         elif field in ("overage_percent", "dna_diluent_share_percent"):
@@ -336,7 +339,7 @@ def normalize_inputs(payload: dict | None) -> dict:
     mode = str(payload.get("complex_volume_mode") or "final").strip().lower()
     if mode not in COMPLEX_VOLUME_MODES:
         raise TransfectionInputError(
-            "复合物体积口径 complex_volume_mode 只能是 final 或 per_tube"
+            "复合物体积口径 complex_volume_mode 只能是 final、per_tube 或 per_tube_final"
         )
     share = _number(
         payload.get("dna_diluent_share_percent"),
@@ -460,6 +463,20 @@ def compute_recipe(inputs: dict) -> dict:
         tube_b_diluent = complex_ml * 1000.0
         diluent_ul = tube_a_diluent + tube_b_diluent
         final_volume_ul = diluent_ul + dna_volume + pei_volume
+    elif mode == "per_tube_final":
+        tube_volume_ul = complex_ml * 1000.0
+        tube_a_diluent = tube_volume_ul - dna_volume
+        tube_b_diluent = tube_volume_ul - pei_volume
+        if tube_a_diluent < -1e-9 or tube_b_diluent < -1e-9:
+            raise TransfectionInputError(
+                f"每管最终体积太小：每管 {complex_ml:g} mL"
+                f"（{tube_volume_ul:g} µL），不足以容纳 DNA "
+                f"{dna_volume:g} µL 或 PEI {pei_volume:g} µL"
+            )
+        tube_a_diluent = max(0.0, tube_a_diluent)
+        tube_b_diluent = max(0.0, tube_b_diluent)
+        diluent_ul = tube_a_diluent + tube_b_diluent
+        final_volume_ul = tube_volume_ul * 2.0
     else:
         diluent_ul = complex_ml * 1000.0 - dna_volume - pei_volume
         if diluent_ul < -1e-9:

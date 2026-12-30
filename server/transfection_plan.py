@@ -63,6 +63,7 @@ CSV_REQUIRED_COLUMNS = (
 
 CSV_OPTIONAL_COLUMNS = (
     "condition_label",
+    "batch_id",
     "cell_line",
     "complex_volume_mode",
     "dna_diluent_share_percent",
@@ -85,6 +86,8 @@ HEADER_ALIASES = {
     "条件编号": "condition_id",
     "条件ID": "condition_id",
     "条件名称": "condition_label",
+    "实验批号": "batch_id",
+    "批次号": "batch_id",
     "细胞系": "cell_line",
     "细胞系名称": "cell_line",
     "目标密度": "target_density_x1e6_per_ml",
@@ -140,6 +143,7 @@ CONDITION_NUMBER_FIELDS = {
 
 CONDITION_TEXT_FIELDS = {
     "condition_label": ("条件名称", 80),
+    "batch_id": ("实验批号", 80),
     "cell_line": ("细胞系", 80),
     "condition_note": ("条件备注", 500),
 }
@@ -235,11 +239,12 @@ def normalize_settings(payload: dict | None, base: dict | None = None) -> dict:
         if field in payload and payload[field] not in (None, ""):
             source[field] = payload[field]
 
-    mode = str(source.get("complex_volume_mode") or "final").strip().lower()
-    if mode not in transfection.COMPLEX_VOLUME_MODES:
-        raise PlanInputError(
-            "复合物体积口径只能是 final（最终总体积）或 per_tube（每管稀释液）"
-        )
+        mode = str(source.get("complex_volume_mode") or "final").strip().lower()
+        if mode not in transfection.COMPLEX_VOLUME_MODES:
+            raise PlanInputError(
+                "复合物体积口径只能是 final（最终总体积）、"
+                "per_tube（每管稀释液）或 per_tube_final（每管最终体积）"
+            )
     return {
         "pei_stock_mg_per_ml": _number(
             source.get("pei_stock_mg_per_ml"),
@@ -334,7 +339,9 @@ def _parse_condition_cell(row: dict, row_number: int, condition_id: str) -> dict
         mode = str(raw_mode).strip().lower()
         if mode not in transfection.COMPLEX_VOLUME_MODES:
             raise PlanInputError(
-                f"第 {row_number} 行（条件 {condition_id}）：复合物体积口径只能是 final 或 per_tube"
+                "第 "
+                f"{row_number} 行（条件 {condition_id}）：复合物体积口径"
+                "只能是 final、per_tube 或 per_tube_final"
             )
         parsed["complex_volume_mode"] = mode
 
@@ -456,11 +463,13 @@ def parse_conditions_csv(
         mode = raw.get("complex_volume_mode", settings["complex_volume_mode"])
         if mode not in transfection.COMPLEX_VOLUME_MODES:
             raise PlanInputError(
-                f"条件 {condition_id}：复合物体积口径只能是 final 或 per_tube"
+                "条件 "
+                f"{condition_id}：复合物体积口径只能是 final、per_tube 或 per_tube_final"
             )
         condition = {
             "condition_id": condition_id,
             "label": raw.get("condition_label") or condition_id,
+            "batch_id": raw.get("batch_id", ""),
             "cell_line": raw.get("cell_line") or cell_line_default,
             "target_density": raw["target_density_x1e6_per_ml"],
             "seeded_volume_ml": raw["seeded_volume_ml"],
@@ -520,6 +529,28 @@ def build_plan(payload: dict | None, defaults: dict | None = None) -> dict:
         exclusive_min=True,
         optional=True,
     )
+    project_id = _number(
+        payload.get("project_id"),
+        "项目编号 project_id",
+        minimum=1,
+        optional=True,
+    )
+    group_id = _number(
+        payload.get("group_id"),
+        "项目分组编号 group_id",
+        minimum=1,
+        optional=True,
+    )
+    vessel_type = str(payload.get("vessel_type") or "plate").strip().lower()
+    if vessel_type not in ("plate", "tube"):
+        raise PlanInputError("容器类型 vessel_type 只能是 plate 或 tube")
+    seeded_volume_ml = _number(
+        payload.get("seeded_volume_ml"),
+        "每管/每孔细胞悬液体积 seeded_volume_ml",
+        minimum=0,
+        exclusive_min=True,
+        optional=True,
+    )
     settings = normalize_settings(payload, defaults)
     csv_text = payload.get("csv_text")
     if not csv_text or not str(csv_text).strip():
@@ -536,6 +567,10 @@ def build_plan(payload: dict | None, defaults: dict | None = None) -> dict:
             payload.get("measured_at"), "计数时间 measured_at"
         ),
         "stock_volume_ml": stock_volume_ml,
+        "project_id": int(project_id) if project_id is not None else None,
+        "group_id": int(group_id) if group_id is not None else None,
+        "vessel_type": vessel_type,
+        "seeded_volume_ml": seeded_volume_ml,
         "settings": settings,
         "conditions": conditions,
     }

@@ -531,6 +531,9 @@ class SplitMateApp:
                     key="final", text=t("最终总体积（含 DNA/PEI）")
                 ),
                 ft.dropdown.Option(key="per_tube", text=t("每管各加的稀释液")),
+                ft.dropdown.Option(
+                    key="per_tube_final", text=t("每管最终体积（含母液）")
+                ),
             ],
         )
         self.tx_share_field = ft.TextField(
@@ -1165,6 +1168,10 @@ class SplitMateApp:
                         t("转染实验方案（新页面）"),
                         on_click=self.open_transfection_plans,
                     ),
+                    make_button(
+                        t("CHO 项目（新页面）"),
+                        on_click=self.open_projects,
+                    ),
                     make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
                 ]
             ),
@@ -1308,7 +1315,8 @@ class SplitMateApp:
             ft.Text(
                 t(
                     "「最终总体积」已包含 DNA/PEI 本身体积；「每管稀释液」是 "
-                    "DNA 管与 PEI 管各加的稀释液。PEI:DNA 是质量比，"
+                    "DNA 管与 PEI 管各加的稀释液；「每管最终体积」是两管各自"
+                    "达到的最终体积（含母液）。PEI:DNA 是质量比，"
                     "例如 2 表示每 1 µg DNA 配 2 µg PEI。"
                 ),
                 size=10,
@@ -1418,7 +1426,7 @@ class SplitMateApp:
             ),
             ft.Text(
                 t(
-                    "这些是转染计算器的预填值；复合物体积口径填 final 或 per_tube。"
+                    "这些是转染计算器的预填值；复合物体积口径填 final、per_tube 或 per_tube_final。"
                 ),
                 size=10,
             ),
@@ -2500,7 +2508,27 @@ class SplitMateApp:
         if callable(launcher):
             launcher(url)
             return
-        # flet 1.x 没有 page.launch_url，退回到本机浏览器（桌面模式下正好是用户那台机器）
+        # flet 1.x 移除了 page.launch_url；网页版必须走 UrlLauncher 服务，
+        # 否则 webbrowser.open 会在服务器上执行，浏览器端完全没有反应。
+        runner = getattr(self.page, "run_task", None)
+        url_launcher = getattr(ft, "UrlLauncher", None)
+        if callable(runner) and url_launcher is not None:
+            async def _launch() -> None:
+                try:
+                    await url_launcher().launch_url(
+                        url, web_only_window_name="_blank"
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    self.set_status(
+                        f"无法打开页面，请手动复制地址：{url}（{exc}）",
+                        error=True,
+                    )
+
+            try:
+                runner(_launch)
+                return
+            except Exception:  # noqa: BLE001 - 页面已关闭 / 任务调度失败时继续兜底
+                pass
         try:
             webbrowser.open(url)
         except Exception as exc:  # noqa: BLE001
@@ -3504,6 +3532,10 @@ class SplitMateApp:
     def open_transfection_plans(self, _event=None) -> None:
         """在新页面打开转染实验方案（批量导入/计数/操作指导表）。"""
         self._open_url(self.api.transfection_plans_url())
+
+    def open_projects(self, _event=None) -> None:
+        """在新页面打开 CHO 项目（新建项目/3 组实验/批次号）。"""
+        self._open_url(self.api.projects_url())
 
     def open_transfection_tube_label(self, tube: str) -> None:
         """下载当前分组 DNA/PEI 管的 BMP 标签。"""

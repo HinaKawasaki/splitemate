@@ -28,6 +28,7 @@ import transfection  # noqa: E402
 import transfection_plan  # noqa: E402
 import transfection_plan_export  # noqa: E402
 import transfection_plan_page  # noqa: E402
+import project  # noqa: E402
 
 
 def main() -> int:
@@ -1311,6 +1312,208 @@ def main() -> int:
             and "导出 CSV" in detail_html
             and "重新导入条件" in detail_html
             and "细胞悬液取用量" in detail_html,
+        )
+
+        # CHO 项目：宽表设计、18 条件、3 组、10 mL 管、双质粒、每管最终体积与过程追踪
+        wide_csv = "节点编号,细胞密度,DNA用量,mDNA:mPEI\n"
+        node_no = 0
+        for target_density in (2, 6):
+            for total_dose in (0.5, 1.0, 1.5):
+                for ratio in ("1:1", "1:3", "1:5"):
+                    node_no += 1
+                    wide_csv += f"{node_no},{target_density},{total_dose},{ratio}\n"
+        project_form = dict(project.project_form_defaults())
+        project_form["design_csv"] = wide_csv
+        project_form["group_1_passage"] = "P12"
+        project_form["group_1_media_lot"] = "M20261230"
+        project_form["group_1_shaker"] = "S1"
+        project_fields, project_groups = project.parse_project_form(project_form)
+        report.check(
+            "项目默认值是 10 mL 生物反应管与每管 0.5 mL 复合物",
+            project_fields["cell_line"] == "CHO"
+            and project_fields["seeded_volume_ml"] == 10.0
+            and project_fields["vessel_type"] == "tube"
+            and project_fields["complex_volume_ml"] == 0.5
+            and project_fields["complex_volume_mode"] == "per_tube_final",
+            str({k: project_fields[k] for k in ("cell_line", "seeded_volume_ml", "vessel_type", "complex_volume_ml", "complex_volume_mode")}),
+        )
+        report.check(
+            "项目生成 3 个实验组与 18 个基础批次号",
+            len(project_groups) == 3
+            and project_groups[0]["batch_ids"][0] == "TF-20260101-1"
+            and project_groups[0]["batch_ids"][-1] == "TF-20260101-18"
+            and project_groups[1]["batch_ids"][0] == "TF20260108-1"
+            and project_groups[2]["batch_ids"][0] == "TF20260115-1",
+            str([(g["group_no"], len(g["batch_ids"]), g["batch_ids"][0]) for g in project_groups]),
+        )
+        created_project = database.create_project(
+            **project_fields, groups=project_groups
+        )
+        project_row = database.get_project(created_project["project_id"])
+        project_group_rows = database.list_project_groups(
+            created_project["project_id"]
+        )
+        cho_plan_id = project.create_plan_for_group(
+            database, project_row, project_group_rows[0]
+        )
+        cho_plan = database.get_transfection_plan(cho_plan_id)
+        cho_plan["project"] = project_row
+        cho_plan["group"] = project_group_rows[0]
+        cho_computed = transfection_plan.compute_plan(cho_plan)
+        cho_first = cho_computed["conditions"][0]
+        cho_last = cho_computed["conditions"][17]
+        cho_first_calc = cho_first["calculation"]
+        cho_last_calc = cho_last["calculation"]
+        report.check(
+            "CHO 方案 18 条件、双质粒与批次号",
+            len(cho_computed["conditions"]) == 18
+            and cho_first["batch_id"] == "TF-20260101-1"
+            and cho_last["batch_id"] == "TF-20260101-18"
+            and [
+                item["name"] for item in cho_first["plasmids"]
+            ]
+            == ["质粒A（轻链）", "质粒B（重链）"]
+            and all(
+                abs(item["dna_ug_per_million_cells"] - 0.25) < 1e-9
+                for item in cho_first["plasmids"]
+            ),
+            str([(c["condition_id"], c.get("batch_id"), len(c.get("plasmids") or [])) for c in cho_computed["conditions"][:2]]),
+        )
+        report.check(
+            "每管最终 0.5 mL：10 mL 体系下 18 条件均为 500/500 µL",
+            cho_computed["totals"]["error_count"] == 0
+            and abs(cho_first_calc["dna_ug_per_well_total"] - 10.0) < 1e-9
+            and abs(cho_first_calc["dna_tube_volume_ul_prepared"] - 500.0) < 1e-9
+            and abs(cho_first_calc["pei_tube_volume_ul_prepared"] - 500.0) < 1e-9
+            and abs(cho_last_calc["dna_ug_per_well_total"] - 90.0) < 1e-9
+            and abs(cho_last_calc["pei_ug_per_well"] - 450.0) < 1e-9
+            and abs(cho_last_calc["dna_tube_volume_ul_prepared"] - 500.0) < 1e-9
+            and abs(cho_last_calc["pei_tube_volume_ul_prepared"] - 500.0) < 1e-9
+            and abs(cho_first_calc["final_volume_ul_per_well"] - 1000.0) < 1e-9,
+            str({
+                "first": {k: cho_first_calc.get(k) for k in ("dna_ug_per_well_total", "dna_tube_volume_ul_prepared", "pei_tube_volume_ul_prepared")},
+                "last": {k: cho_last_calc.get(k) for k in ("dna_ug_per_well_total", "pei_ug_per_well", "dna_tube_volume_ul_prepared", "pei_tube_volume_ul_prepared")},
+            }),
+        )
+        cho_sheet = transfection_plan_page.render_sheet(cho_computed)
+        cho_detail = transfection_plan_page.render_detail(cho_computed)
+        report.check(
+            "CHO 操作表 18 框 3 页，显示管单位、批次号与固定 SOP",
+            cho_sheet.count('class="sheet-page"') == 3
+            and cho_sheet.count('class="tx-box') == 18
+            and "TF-20260101-18" in cho_sheet
+            and "每管" in cho_sheet
+            and "DNA 加入 PEI" in cho_sheet
+            and "24 h 补料 1.1 mL/管" in cho_sheet,
+            f"pages={cho_sheet.count('class=\"sheet-page\"')} boxes={cho_sheet.count('class=\"tx-box')}",
+        )
+        report.check(
+            "CHO 方案详情显示项目、组、管单位与过程追踪入口",
+            "项目与实验组" in cho_detail
+            and "CHO" in cho_detail
+            and "TF-20260101-1" in cho_detail
+            and "生物反应管" in cho_detail
+            and f"/transfection/plans/{cho_plan_id}/process" in cho_detail,
+        )
+        process_rows = database.upsert_transfection_process_rows(
+            cho_plan_id,
+            project_group_rows[0]["group_id"],
+            [
+                {
+                    "condition_id": "N01",
+                    "batch_id": "TF-20260101-1",
+                    "d1_density": "4.1",
+                    "d35_viability": "95.0",
+                    "harvest_density": "9.5",
+                    "titer_mg_per_l": "120.5",
+                    "purity_percent": "98.2",
+                    "feed_volume_ml": "1.1",
+                }
+            ],
+        )
+        report.check(
+            "过程追踪按条件保存并可读回",
+            len(process_rows) == 1
+            and process_rows[0]["condition_id"] == "N01"
+            and process_rows[0]["batch_id"] == "TF-20260101-1"
+            and process_rows[0]["titer_mg_per_l"] == 120.5,
+            str(process_rows[:1]),
+        )
+        cho_computed["process"] = process_rows
+        cho_workbook = openpyxl.load_workbook(
+            io.BytesIO(transfection_plan_export.xlsx_bytes(cho_computed))
+        )
+        report.check(
+            "CHO XLSX 导出增加过程追踪工作表",
+            "过程追踪" in cho_workbook.sheetnames
+            and cho_workbook["过程追踪"].max_row == 2,
+            str(cho_workbook.sheetnames),
+        )
+        group2_plan_id = project.create_plan_for_group(
+            database, project_row, project_group_rows[1]
+        )
+        group2_plan = database.get_transfection_plan(group2_plan_id)
+        report.check(
+            "第 2 组可独立生成方案并使用自己的批次号",
+            group2_plan["group_id"] == project_group_rows[1]["group_id"]
+            and group2_plan["conditions"][0]["batch_id"] == "TF20260108-1",
+            str(group2_plan["conditions"][0].get("batch_id")),
+        )
+
+        # v5 旧库升级：旧 plan 表没有项目/组/管单位列，DDL 的索引必须在补列后创建
+        migration_path = workdir / "migration-v5.db"
+        handle = sqlite3.connect(migration_path)
+        handle.execute(
+            """CREATE TABLE transfection_plan(
+                plan_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                planned_at TEXT NOT NULL,
+                cell_line TEXT DEFAULT '',
+                operator TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                measured_density REAL,
+                measured_at TEXT,
+                stock_volume_ml REAL,
+                settings_json TEXT DEFAULT '{}',
+                conditions_json TEXT DEFAULT '[]',
+                run_id INTEGER,
+                status TEXT DEFAULT 'PLANNED',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )"""
+        )
+        handle.execute(
+            "INSERT INTO transfection_plan(name, planned_at, cell_line,"
+            " settings_json, conditions_json, created_at, updated_at)"
+            " VALUES ('旧方案', '2026-12-30', 'HEK293', '{}', '[]',"
+            " '2026-12-30T00:00:00', '2026-12-30T00:00:00')"
+        )
+        handle.execute("PRAGMA user_version = 5")
+        handle.commit()
+        handle.close()
+        migrated_db = db_module.Database(migration_path)
+        migrated_plan = migrated_db.get_transfection_plan(1)
+        with migrated_db.read() as conn:
+            plan_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(transfection_plan)")
+            }
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            migrated_version = conn.execute("PRAGMA user_version").fetchone()[0]
+        report.check(
+            "v5 旧库可迁移到项目层且旧方案保留",
+            migrated_version == 6
+            and {"project_id", "group_id", "vessel_type", "seeded_volume_ml"}
+            <= plan_columns
+            and {"project", "project_group", "transfection_process"} <= tables
+            and migrated_plan["name"] == "旧方案"
+            and migrated_plan["vessel_type"] == "plate"
+            and migrated_plan["project_id"] is None,
+            str((migrated_version, migrated_plan.get("name"), migrated_plan.get("vessel_type"))),
         )
 
         # 旧表非空时必须拒绝迁移

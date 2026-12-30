@@ -25,6 +25,7 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 - **生长实验**：一个实验可包含多个瓶/条件，数周内每天可多次记录密度；Warning/Error 照常保存并标记；曲线数据与绘图接缝见 [docs/growth-experiment.md](docs/growth-experiment.md) 与 [docs/growth-plot-interface.md](docs/growth-plot-interface.md)
 - **转染 DNA/PEI 计算与记录**：按 SOP 配置的母液浓度与质量比，算出每孔/总量的 DNA、PEI、稀释液体积，支持损耗余量、双管分液、板型预设、移液下限与预稀释建议、一板多组；计算只算不写，可显式保存为转染记录（`TRANSFECT` 动作、配方快照、可选转染后批次）；记录效率/存活率（重复孔 RD/CV 判定），并生成可打印操作卡与 DNA/PEI 管标签（文档 [docs/transfection-calculator.md](docs/transfection-calculator.md)）
 - **转染实验方案**：长表 CSV 批量导入（同一条件多行 = 共转染多质粒）；转染前计数后逐条件决定稀释/浓缩，按每 10⁶ 细胞剂量计算实际 DNA；独立 Web 操作指导表（A4 每页 6 个条件框、自动分页）；导出 CSV/XLSX；执行后可保存为转染记录（文档 [docs/transfection-plan.md](docs/transfection-plan.md)）
+- **CHO 项目与转染过程追踪**：按项目组织多个不同日期的实验组，记录各组的批次号、细胞代次、培养基批号与摇床；宽表设计导入（18 条件）自动展开为双质粒 A/B 1:1 共转染；10 mL 生物反应管、每管 0.5+0.5 mL 复合物；A4 操作表打印批次号与固定 SOP；D1/D3-5/收获密度/活率/直径与表达量/纯度可作过程追踪并导出（文档 [docs/cho-project.md](docs/cho-project.md)）
 - **标签自动适配**：批次号过长时自动缩小字号，不会被裁掉
 - **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE／TRANSFECT 同一套结构（传代与转染记录在用）
 - **细胞用途 → 目标密度**：按「对数期范围 / 期望密度 / 间隔」规划 C2；页面与接口已就绪，算法待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明 [docs/density-module.md](docs/density-module.md)）
@@ -164,6 +165,10 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 | GET | `/transfection/plans` | 转染实验方案页面（批量导入表单） |
 | GET | `/transfection/plans/<id>` | 方案详情（计数更新、稀释/浓缩、保存为转染记录） |
 | GET | `/transfection/plans/<id>/sheet` | A4 操作指导表（每页 6 个条件框） |
+| GET/POST | `/projects/new` | 新建 CHO 项目（3 组批次/日期/代次/培养基/摇床 + 宽表设计） |
+| GET | `/projects`、`/projects/<id>` | 项目列表 / 项目详情与生成各组方案 |
+| POST | `/projects/<id>/groups/<gid>/plan` | 为第 N 组生成方案 |
+| GET/POST | `/transfection/plans/<id>/process` | 转染过程追踪（D1/D3-5/收获/表达量/纯度） |
 | GET/POST | `/api/transfection/plans` | 方案列表 / JSON 创建（`csv_text`） |
 | GET/PATCH | `/api/transfection/plans/<id>` | 方案详情 / 更新计数或条件 |
 | POST | `/api/transfection/plans/<id>/run` | 方案保存为转染记录 |

@@ -62,6 +62,12 @@ class MockPage:
         self.scrolled.append(kwargs)
 
 
+class NoLaunchPage(MockPage):
+    """Flet 1.x 的 Page 没有 launch_url，用来覆盖 UrlLauncher 分支。"""
+
+    launch_url = None
+
+
 def texts(column) -> str:
     return "\n".join(str(c.value) for c in column.controls if getattr(c, "value", None))
 
@@ -156,6 +162,44 @@ def main() -> int:
         len(page.launched) == plan_launch_before + 1
         and page.launched[-1].endswith("/transfection/plans"),
         page.launched[-1] if page.launched else "",
+    )
+    projects_launch_before = len(page.launched)
+    app.open_projects()
+    report.check(
+        "客户端打开 CHO 项目页",
+        len(page.launched) == projects_launch_before + 1
+        and page.launched[-1].endswith("/projects"),
+        page.launched[-1] if page.launched else "",
+    )
+    # Flet 1.x：Page 没有 launch_url；网页版必须通过 UrlLauncher 打开新标签
+    async_page = NoLaunchPage()
+    original_page = app.page
+    original_url_launcher = client_main.ft.UrlLauncher
+
+    class FakeUrlLauncher:
+        launched = []
+
+        async def launch_url(self, url, **kwargs):
+            FakeUrlLauncher.launched.append((url, kwargs))
+
+    try:
+        client_main.ft.UrlLauncher = FakeUrlLauncher
+        app.page = async_page
+        app.open_transfection_plans()
+        app.open_projects()
+    finally:
+        app.page = original_page
+        client_main.ft.UrlLauncher = original_url_launcher
+    report.check(
+        "Flet 1.x 网页按钮通过 UrlLauncher 在新标签打开",
+        len(FakeUrlLauncher.launched) == 2
+        and FakeUrlLauncher.launched[0][0].endswith("/transfection/plans")
+        and FakeUrlLauncher.launched[1][0].endswith("/projects")
+        and all(
+            item[1].get("web_only_window_name") == "_blank"
+            for item in FakeUrlLauncher.launched
+        ),
+        str(FakeUrlLauncher.launched),
     )
     app.tx_preset_dd.value = "96well"
     app.on_tx_preset_change()

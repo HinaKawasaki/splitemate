@@ -130,7 +130,7 @@ $weekday_fields
 <h2>最近变更</h2>
 $recent_table
 
-<p class="hint"><a href="/">返回首页</a> · <a href="/transfection/plans">转染实验方案</a> · <a href="/api/health">健康检查</a></p>
+<p class="hint"><a href="$home_url">返回首页</a> · <a href="/transfection/plans">转染实验方案</a> · <a href="/api/health">健康检查</a></p>
 </body>
 </html>
 """
@@ -153,6 +153,7 @@ def render(
     preview: dict | None = None,
     message: str | None = None,
     error: str | None = None,
+    home_url: str = "/",
 ) -> str:
     weekday_fields = "\n".join(
         f'      <label>{WEEKDAYS[index - 1]}'
@@ -192,6 +193,7 @@ def render(
         for key, label in (
             ("final", "最终总体积（含 DNA/PEI）"),
             ("per_tube", "每管各加的稀释液"),
+            ("per_tube_final", "每管最终体积（含母液）"),
         )
     )
 
@@ -253,4 +255,5 @@ def render(
         on_date=escape(on_date),
         operator=escape(operator),
         recent_table=recent_table,
+        home_url=escape(home_url),
     )

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import sys
 import traceback
+import re
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -14,6 +15,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import Reporter, api_base  # noqa: E402
 
 import requests  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "server"))
+import project  # noqa: E402
 
 
 def main() -> int:
@@ -1649,6 +1653,139 @@ def main() -> int:
         timeout=10,
     )
     report.check("已记录方案不可再修改", response.status_code == 400, response.text[:120])
+
+    # CHO 项目：新建项目、3 组批次号、首组方案、过程追踪与第 2 组生成
+    project_form = dict(project.project_form_defaults())
+    project_form["design_csv"] = (
+        "节点编号,细胞密度,DNA用量,mDNA:mPEI\n"
+        "1,2,0.5,1:1\n"
+        "2,6,1.5,1:5\n"
+    )
+    project_form["group_1_count"] = "2"
+    project_form["group_2_count"] = "2"
+    project_form["group_3_count"] = "2"
+    project_form["group_1_passage"] = "P12"
+    project_form["group_1_media_lot"] = "M20261230"
+    project_form["group_1_shaker"] = "S1"
+    project_response = requests.post(
+        f"{base}/projects/new",
+        data=project_form,
+        timeout=30,
+        allow_redirects=True,
+    )
+    project_list_page = requests.get(f"{base}/projects", timeout=10)
+    report.check(
+        "新建项目页创建项目并生成首组方案",
+        project_response.status_code == 200
+        and "CHO" in project_response.text
+        and "第 1 组" in project_response.text
+        and "第 3 组" in project_response.text
+        and "TF-20260101-1" in project_response.text
+        and 'href="http://127.0.0.1:8550/"' in project_list_page.text,
+        project_response.url,
+    )
+    match = re.search(r"/projects/(\d+)", project_response.url)
+    project_id = int(match.group(1)) if match else None
+    report.check("项目编号可识别", project_id is not None, project_response.url)
+    project_plans = [
+        item
+        for item in requests.get(
+            f"{base}/api/transfection/plans", timeout=10
+        ).json().get("plans", [])
+        if item.get("project_id") == project_id
+    ]
+    report.check(
+        "项目首组方案含 2 条件与双质粒",
+        len(project_plans) == 1
+        and project_plans[0].get("condition_count") == 2
+        and project_plans[0].get("plasmid_count") == 4
+        and project_plans[0].get("group_id") is not None,
+        str(project_plans[:1]),
+    )
+    project_plan_id = project_plans[0]["plan_id"]
+    project_detail = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}", timeout=10
+    )
+    report.check(
+        "项目方案详情显示 10 mL 管、批次号与过程追踪",
+        project_detail.status_code == 200
+        and "CHO" in project_detail.text
+        and "生物反应管" in project_detail.text
+        and "TF-20260101-1" in project_detail.text
+        and f"/transfection/plans/{project_plan_id}/process" in project_detail.text,
+        project_detail.text[:160],
+    )
+    project_sheet = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/sheet", timeout=10
+    )
+    report.check(
+        "项目操作表使用每管口径并打印固定 SOP",
+        project_sheet.status_code == 200
+        and project_sheet.text.count('class="tx-box') == 2
+        and "每管" in project_sheet.text
+        and "DNA 加入 PEI" in project_sheet.text,
+        f"boxes={project_sheet.text.count('class=\"tx-box')}",
+    )
+    process_response = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/process", timeout=10
+    )
+    report.check(
+        "过程追踪页按条件渲染并显示批次号",
+        process_response.status_code == 200
+        and "TF-20260101-1" in process_response.text
+        and "d1_density__N01" in process_response.text,
+    )
+    processed = requests.post(
+        f"{base}/transfection/plans/{project_plan_id}/process",
+        data={
+            "d1_density__N01": "4.1",
+            "d1_viability__N01": "97.5",
+            "d35_viability__N01": "95.0",
+            "harvest_density__N01": "9.5",
+            "titer_mg_per_l__N01": "120.5",
+            "purity_percent__N01": "98.2",
+            "feed_volume_ml__N01": "1.1",
+        },
+        timeout=20,
+        allow_redirects=True,
+    )
+    report.check(
+        "过程追踪读数保存成功",
+        processed.status_code == 200
+        and "过程读数已保存" in processed.text
+        and "120.5" in processed.text,
+    )
+    group_actions = re.findall(
+        r'/projects/(\d+)/groups/(\d+)/plan', project_response.text
+    )
+    report.check(
+        "项目页给出待生成组的方案入口",
+        len(group_actions) >= 1,
+        str(group_actions),
+    )
+    if group_actions:
+        project_id_from_action, group_id = group_actions[0]
+        group_response = requests.post(
+            f"{base}/projects/{project_id_from_action}/groups/{group_id}/plan",
+            timeout=20,
+            allow_redirects=True,
+        )
+        report.check(
+            "第 2 组可生成独立方案并跳转",
+            group_response.status_code == 200
+            and "/transfection/plans/" in group_response.url,
+            group_response.url,
+        )
+        group_plan_id = int(
+            group_response.url.split("/transfection/plans/")[1].split("?")[0]
+        )
+        group_plan_detail = requests.get(
+            f"{base}/transfection/plans/{group_plan_id}", timeout=10
+        )
+        report.check(
+            "第 2 组方案使用自己的批次前缀",
+            "TF20260108-1" in group_plan_detail.text,
+        )
 
     return report.summary()
 

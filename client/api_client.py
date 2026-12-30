@@ -456,6 +456,10 @@ class SplitMateApi:
         """转染实验方案页面（独立网页）。"""
         return f"{self.browser_base_url}/transfection/plans"
 
+    def projects_url(self) -> str:
+        """CHO 项目列表页面（独立网页）。"""
+        return f"{self.browser_base_url}/projects"
+
     def transfection_tube_label_url(
         self, run_id: int, group_id: int, tube: str, download: bool = True
     ) -> str:

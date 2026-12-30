@@ -26,6 +26,7 @@ CSV_COLUMNS = (
     "stock_volume_ml",
     "condition_id",
     "condition_label",
+    "batch_id",
     "condition_cell_line",
     "target_density_x1e6_per_ml",
     "seeded_volume_ml",
@@ -82,6 +83,7 @@ CSV_COLUMNS = (
 CONDITION_EXPORT_COLUMNS = (
     "condition_id",
     "condition_label",
+    "batch_id",
     "cell_line",
     "target_density_x1e6_per_ml",
     "seeded_volume_ml",
@@ -126,6 +128,7 @@ CN_HEADERS = {
     "stock_volume_ml": "可用细胞悬液（mL）",
     "condition_id": "条件编号",
     "condition_label": "条件名称",
+    "batch_id": "实验批号",
     "condition_cell_line": "条件细胞系",
     "target_density_x1e6_per_ml": "目标密度（×10⁶ cells/mL）",
     "seeded_volume_ml": "每孔接种体积（mL）",
@@ -211,6 +214,7 @@ def flatten_rows(plan: dict) -> list[dict]:
             "stock_volume_ml": plan.get("stock_volume_ml"),
             "condition_id": condition.get("condition_id"),
             "condition_label": condition.get("label"),
+            "batch_id": condition.get("batch_id"),
             "condition_cell_line": condition.get("cell_line"),
             "target_density_x1e6_per_ml": condition.get("target_density"),
             "seeded_volume_ml": condition.get("seeded_volume_ml"),
@@ -300,6 +304,7 @@ def condition_rows(plan: dict) -> list[dict]:
             {
                 "condition_id": condition.get("condition_id"),
                 "condition_label": condition.get("label"),
+                "batch_id": condition.get("batch_id"),
                 "cell_line": condition.get("cell_line"),
                 "target_density_x1e6_per_ml": condition.get("target_density"),
                 "seeded_volume_ml": condition.get("seeded_volume_ml"),
@@ -335,6 +340,34 @@ def condition_rows(plan: dict) -> list[dict]:
             }
         )
     return rows
+
+
+def process_rows(plan: dict) -> list[dict]:
+    label_by_id = {
+        condition.get("condition_id"): condition.get("label")
+        for condition in plan.get("conditions") or []
+    }
+    return [
+        {
+            "condition_id": row.get("condition_id"),
+            "condition_label": label_by_id.get(row.get("condition_id")),
+            "batch_id": row.get("batch_id"),
+            "d1_density": row.get("d1_density"),
+            "d1_viability": row.get("d1_viability"),
+            "d1_diameter": row.get("d1_diameter"),
+            "d35_density": row.get("d35_density"),
+            "d35_viability": row.get("d35_viability"),
+            "d35_diameter": row.get("d35_diameter"),
+            "harvest_density": row.get("harvest_density"),
+            "harvest_viability": row.get("harvest_viability"),
+            "harvest_diameter": row.get("harvest_diameter"),
+            "titer_mg_per_l": row.get("titer_mg_per_l"),
+            "purity_percent": row.get("purity_percent"),
+            "feed_volume_ml": row.get("feed_volume_ml"),
+            "note": row.get("note"),
+        }
+        for row in (plan.get("process") or [])
+    ]
 
 
 def csv_bytes(plan: dict) -> bytes:
@@ -382,13 +415,20 @@ def xlsx_bytes(plan: dict) -> bytes:
     info = workbook.active
     info.title = "实验信息"
     settings = plan.get("settings") or {}
+    project = plan.get("project") or {}
+    group = plan.get("group") or {}
+    unit = "管" if str(plan.get("vessel_type") or "plate") == "tube" else "孔"
     info_rows = [
         ("方案编号", plan.get("plan_id")),
         ("方案名称", plan.get("name")),
         ("实验日期", plan.get("planned_at")),
         ("细胞系", plan.get("cell_line")),
+        ("项目", project.get("name")),
+        ("实验组", f"第{group.get('group_no')}组" if group.get("group_no") else None),
         ("操作人", plan.get("operator")),
         ("方案备注", plan.get("note")),
+        ("容器", project.get("vessel_label") or ("生物反应管" if unit == "管" else "孔板")),
+        (f"每{unit}细胞悬液（mL）", plan.get("seeded_volume_ml")),
         ("实测细胞密度（×10⁶ cells/mL）", plan.get("measured_density")),
         ("计数时间", plan.get("measured_at")),
         ("可用细胞悬液（mL）", plan.get("stock_volume_ml")),
@@ -413,18 +453,53 @@ def xlsx_bytes(plan: dict) -> bytes:
             cell.alignment = Alignment(vertical="top", wrap_text=True)
 
     summary_sheet = workbook.create_sheet("条件汇总")
+    def headers_for(columns):
+        result = []
+        for key in columns:
+            label = CN_HEADERS.get(key, key)
+            if unit == "管":
+                label = label.replace("孔", "管").replace("接种体积", "细胞悬液体积")
+            result.append((key, label))
+        return result
+
     _write_sheet(
         summary_sheet,
-        [(key, CN_HEADERS.get(key, key)) for key in CONDITION_EXPORT_COLUMNS],
+        headers_for(CONDITION_EXPORT_COLUMNS),
         condition_rows(plan),
     )
 
     detail_sheet = workbook.create_sheet("质粒明细")
     _write_sheet(
         detail_sheet,
-        [(key, CN_HEADERS.get(key, key)) for key in CSV_COLUMNS],
+        headers_for(CSV_COLUMNS),
         flatten_rows(plan),
     )
+
+    process_data = process_rows(plan)
+    if process_data:
+        process_sheet = workbook.create_sheet("过程追踪")
+        _write_sheet(
+            process_sheet,
+            [
+                ("condition_id", "条件编号"),
+                ("condition_label", "条件名称"),
+                ("batch_id", "实验批号"),
+                ("d1_density", "D1 密度"),
+                ("d1_viability", "D1 活率"),
+                ("d1_diameter", "D1 直径"),
+                ("d35_density", "D3-5 密度"),
+                ("d35_viability", "D3-5 活率"),
+                ("d35_diameter", "D3-5 直径"),
+                ("harvest_density", "收获密度"),
+                ("harvest_viability", "收获活率"),
+                ("harvest_diameter", "收获直径"),
+                ("titer_mg_per_l", "表达量 mg/L"),
+                ("purity_percent", "纯度 %"),
+                ("feed_volume_ml", "补料 mL"),
+                ("note", "备注"),
+            ],
+            process_data,
+        )
 
     buffer = io.BytesIO()
     workbook.save(buffer)

@@ -30,7 +30,7 @@ import transfection
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 DDL = """
 CREATE TABLE IF NOT EXISTS batch(
@@ -189,6 +189,55 @@ CREATE TABLE IF NOT EXISTS transfection_measurement(
 );
 
 -- 转染实验方案：转染前可反复修改计数/稀释条件，执行后再转为转染记录
+-- 项目：一次多组/多日期的实验计划（如 CHO 瞬转小试），组计划挂在项目下
+CREATE TABLE IF NOT EXISTS project(
+    project_id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    name                       TEXT NOT NULL,
+    cell_line                  TEXT NOT NULL,
+    operator                   TEXT DEFAULT '',
+    note                       TEXT DEFAULT '',
+    design_csv                 TEXT DEFAULT '',
+    vessel_type                TEXT DEFAULT 'tube',
+    vessel_label               TEXT DEFAULT '生物反应管',
+    seeded_volume_ml           REAL DEFAULT 10.0,
+    medium_volume_ml           REAL DEFAULT 0.0,
+    vessels_per_condition      INTEGER DEFAULT 1,
+    complex_volume_ml          REAL DEFAULT 0.5,
+    complex_volume_mode        TEXT DEFAULT 'per_tube_final',
+    dna_stock_a_ug_per_ul      REAL DEFAULT 1.0,
+    dna_stock_b_ug_per_ul      REAL DEFAULT 1.0,
+    pei_stock_mg_per_ml        REAL DEFAULT 1.0,
+    plasmid_a_name             TEXT DEFAULT '质粒A（轻链）',
+    plasmid_a_target           TEXT DEFAULT '抗体轻链',
+    plasmid_b_name             TEXT DEFAULT '质粒B（重链）',
+    plasmid_b_target           TEXT DEFAULT '抗体重链',
+    dna_mass_ratio_a           REAL DEFAULT 1.0,
+    dna_mass_ratio_b           REAL DEFAULT 1.0,
+    feed_ratio                 REAL DEFAULT 0.1,
+    harvest_days               REAL DEFAULT 7.0,
+    fixed_sop                  TEXT DEFAULT '',
+    created_at                 TEXT NOT NULL,
+    updated_at                 TEXT NOT NULL
+);
+
+-- 项目分组：同一项目下不同日期/代次/培养基/摇床的独立实验组
+CREATE TABLE IF NOT EXISTS project_group(
+    group_id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id       INTEGER NOT NULL,
+    group_no         INTEGER NOT NULL,
+    planned_date     TEXT,
+    batch_prefix     TEXT DEFAULT '',
+    batch_ids_json   TEXT DEFAULT '[]',
+    cell_passage     TEXT DEFAULT '',
+    media_lot        TEXT DEFAULT '',
+    shaker           TEXT DEFAULT '',
+    status           TEXT DEFAULT 'PLANNED',
+    note             TEXT DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL,
+    UNIQUE(project_id, group_no)
+);
+
 CREATE TABLE IF NOT EXISTS transfection_plan(
     plan_id          INTEGER PRIMARY KEY AUTOINCREMENT,
     name             TEXT NOT NULL,
@@ -199,12 +248,43 @@ CREATE TABLE IF NOT EXISTS transfection_plan(
     measured_density REAL,
     measured_at      TEXT,
     stock_volume_ml  REAL,
+    project_id       INTEGER,
+    group_id         INTEGER,
+    vessel_type      TEXT DEFAULT 'plate',
+    seeded_volume_ml REAL,
     settings_json    TEXT DEFAULT '{}',
     conditions_json  TEXT DEFAULT '[]',
     run_id           INTEGER,
     status           TEXT DEFAULT 'PLANNED',
     created_at       TEXT NOT NULL,
     updated_at       TEXT NOT NULL
+);
+
+-- 转染过程追踪：每个条件一行，记录 D1/D3-5/收获的密度、活率、直径与表达量
+CREATE TABLE IF NOT EXISTS transfection_process(
+    process_id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id          INTEGER NOT NULL,
+    group_id         INTEGER,
+    condition_id     TEXT NOT NULL,
+    batch_id         TEXT DEFAULT '',
+    d1_density       REAL,
+    d1_viability     REAL,
+    d1_diameter      REAL,
+    d1_at            TEXT DEFAULT '',
+    d35_density      REAL,
+    d35_viability    REAL,
+    d35_diameter     REAL,
+    d35_at           TEXT DEFAULT '',
+    harvest_density  REAL,
+    harvest_viability REAL,
+    harvest_diameter REAL,
+    harvest_at       TEXT DEFAULT '',
+    titer_mg_per_l   REAL,
+    purity_percent   REAL,
+    feed_volume_ml   REAL,
+    note             TEXT DEFAULT '',
+    updated_at       TEXT NOT NULL,
+    UNIQUE(plan_id, condition_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_action_date ON action(action_date);
@@ -219,6 +299,8 @@ CREATE INDEX IF NOT EXISTS idx_transfection_group_run ON transfection_group(run_
 CREATE INDEX IF NOT EXISTS idx_transfection_measurement_run ON transfection_measurement(run_id);
 CREATE INDEX IF NOT EXISTS idx_transfection_measurement_group ON transfection_measurement(group_id);
 CREATE INDEX IF NOT EXISTS idx_transfection_plan_date ON transfection_plan(planned_at);
+CREATE INDEX IF NOT EXISTS idx_project_group_project ON project_group(project_id);
+CREATE INDEX IF NOT EXISTS idx_transfection_process_plan ON transfection_process(plan_id);
 """
 
 LEGACY_TABLES = ("cells_details", "match_details", "experiments_details", "cell_status")
@@ -383,12 +465,43 @@ class Database:
     def init_schema(self) -> None:
         with self.tx() as conn:
             conn.executescript(DDL)
+            self._ensure_columns(
+                conn,
+                "transfection_plan",
+                {
+                    "project_id": "INTEGER",
+                    "group_id": "INTEGER",
+                    "vessel_type": "TEXT DEFAULT 'plate'",
+                    "seeded_volume_ml": "REAL",
+                },
+            )
+            # 这两个索引依赖上面补的列；不能放进 DDL，否则旧库会在补列前失败。
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_transfection_plan_project "
+                "ON transfection_plan(project_id)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_transfection_plan_group "
+                "ON transfection_plan(group_id)"
+            )
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             if version > SCHEMA_VERSION:
                 raise RuntimeError(
                     f"数据库版本 {version} 高于本程序支持的 {SCHEMA_VERSION}，请升级程序"
                 )
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    @staticmethod
+    def _ensure_columns(conn, table: str, columns: dict[str, str]) -> None:
+        """为旧库补齐新增列；新库由 DDL 直接带列。"""
+        existing = {
+            row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        for name, definition in columns.items():
+            if name not in existing:
+                conn.execute(
+                    f'ALTER TABLE "{table}" ADD COLUMN "{name}" {definition}'
+                )
 
     def _cleanup_legacy(self) -> None:
         """旧表为空则删除，非空则拒绝继续，避免误删真实数据。"""
@@ -1387,6 +1500,254 @@ class Database:
 
     # ---------- 转染实验方案 ----------
 
+    # ---------- 项目 / 分组 / 过程追踪 ----------
+
+    def create_project(
+        self,
+        *,
+        name: str,
+        cell_line: str,
+        operator: str = "",
+        note: str = "",
+        design_csv: str = "",
+        vessel_type: str = "tube",
+        vessel_label: str = "生物反应管",
+        seeded_volume_ml: float = 10.0,
+        medium_volume_ml: float = 0.0,
+        vessels_per_condition: int = 1,
+        complex_volume_ml: float = 0.5,
+        complex_volume_mode: str = "per_tube_final",
+        dna_stock_a_ug_per_ul: float = 1.0,
+        dna_stock_b_ug_per_ul: float = 1.0,
+        pei_stock_mg_per_ml: float = 1.0,
+        plasmid_a_name: str = "质粒A（轻链）",
+        plasmid_a_target: str = "抗体轻链",
+        plasmid_b_name: str = "质粒B（重链）",
+        plasmid_b_target: str = "抗体重链",
+        dna_mass_ratio_a: float = 1.0,
+        dna_mass_ratio_b: float = 1.0,
+        feed_ratio: float = 0.1,
+        harvest_days: float = 7.0,
+        fixed_sop: str = "",
+        groups: list[dict] | None = None,
+    ) -> dict:
+        """创建项目及 1–3 个实验组；组内批量号按 JSON 原样保存。"""
+        now = _now()
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO project("
+                " name, cell_line, operator, note, design_csv, vessel_type,"
+                " vessel_label, seeded_volume_ml, medium_volume_ml,"
+                " vessels_per_condition, complex_volume_ml, complex_volume_mode,"
+                " dna_stock_a_ug_per_ul, dna_stock_b_ug_per_ul,"
+                " pei_stock_mg_per_ml, plasmid_a_name, plasmid_a_target,"
+                " plasmid_b_name, plasmid_b_target, dna_mass_ratio_a,"
+                " dna_mass_ratio_b, feed_ratio, harvest_days, fixed_sop,"
+                " created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                " ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    name,
+                    cell_line,
+                    operator,
+                    note,
+                    design_csv,
+                    vessel_type,
+                    vessel_label,
+                    seeded_volume_ml,
+                    medium_volume_ml,
+                    vessels_per_condition,
+                    complex_volume_ml,
+                    complex_volume_mode,
+                    dna_stock_a_ug_per_ul,
+                    dna_stock_b_ug_per_ul,
+                    pei_stock_mg_per_ml,
+                    plasmid_a_name,
+                    plasmid_a_target,
+                    plasmid_b_name,
+                    plasmid_b_target,
+                    dna_mass_ratio_a,
+                    dna_mass_ratio_b,
+                    feed_ratio,
+                    harvest_days,
+                    fixed_sop,
+                    now,
+                    now,
+                ),
+            )
+            project_id = cursor.lastrowid
+            created_groups = []
+            for index, group in enumerate(groups or [], start=1):
+                group_no = int(group.get("group_no") or index)
+                batch_ids = [
+                    str(value).strip()
+                    for value in (group.get("batch_ids") or [])
+                    if str(value).strip()
+                ]
+                cursor = conn.execute(
+                    "INSERT INTO project_group("
+                    " project_id, group_no, planned_date, batch_prefix,"
+                    " batch_ids_json, cell_passage, media_lot, shaker, status,"
+                    " note, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        project_id,
+                        group_no,
+                        group.get("planned_date") or None,
+                        str(group.get("batch_prefix") or "").strip(),
+                        json.dumps(batch_ids, ensure_ascii=False),
+                        str(group.get("cell_passage") or "").strip(),
+                        str(group.get("media_lot") or "").strip(),
+                        str(group.get("shaker") or "").strip(),
+                        str(group.get("status") or "PLANNED").strip(),
+                        str(group.get("note") or "").strip(),
+                        now,
+                        now,
+                    ),
+                )
+                created_groups.append(
+                    {"group_id": cursor.lastrowid, "group_no": group_no}
+                )
+        return {"project_id": project_id, "groups": created_groups}
+
+    def create_project_group(
+        self,
+        project_id: int,
+        *,
+        group_no: int,
+        planned_date=None,
+        batch_prefix: str = "",
+        batch_ids: list[str] | None = None,
+        cell_passage: str = "",
+        media_lot: str = "",
+        shaker: str = "",
+        status: str = "PLANNED",
+        note: str = "",
+    ) -> dict:
+        now = _now()
+        with self.tx() as conn:
+            cursor = conn.execute(
+                "INSERT INTO project_group("
+                " project_id, group_no, planned_date, batch_prefix, batch_ids_json,"
+                " cell_passage, media_lot, shaker, status, note, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    int(project_id),
+                    int(group_no),
+                    planned_date,
+                    str(batch_prefix or "").strip(),
+                    json.dumps(list(batch_ids or []), ensure_ascii=False),
+                    str(cell_passage or "").strip(),
+                    str(media_lot or "").strip(),
+                    str(shaker or "").strip(),
+                    str(status or "PLANNED").strip(),
+                    str(note or "").strip(),
+                    now,
+                    now,
+                ),
+            )
+            group_id = cursor.lastrowid
+        return {"group_id": group_id, "group_no": int(group_no)}
+
+    def _project_group_dict(self, row) -> dict:
+        item = dict(row)
+        item["batch_ids"] = json.loads(item.pop("batch_ids_json") or "[]")
+        return item
+
+    def list_projects(self, limit: int = 100) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT p.*,"
+                " (SELECT COUNT(*) FROM project_group g"
+                "   WHERE g.project_id = p.project_id) AS group_count,"
+                " (SELECT COUNT(*) FROM transfection_plan tp"
+                "   WHERE tp.project_id = p.project_id) AS plan_count"
+                " FROM project p ORDER BY p.project_id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def get_project(self, project_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM project WHERE project_id = ?", (int(project_id),)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_project_groups(self, project_id: int) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM project_group WHERE project_id = ? ORDER BY group_no",
+                (int(project_id),),
+            ).fetchall()
+        return [self._project_group_dict(row) for row in rows]
+
+    def get_project_group(self, group_id: int) -> dict | None:
+        with self.read() as conn:
+            row = conn.execute(
+                "SELECT * FROM project_group WHERE group_id = ?", (int(group_id),)
+            ).fetchone()
+        return self._project_group_dict(row) if row is not None else None
+
+    def list_transfection_process(self, plan_id: int) -> list[dict]:
+        with self.read() as conn:
+            rows = conn.execute(
+                "SELECT * FROM transfection_process WHERE plan_id = ?"
+                " ORDER BY condition_id",
+                (int(plan_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def upsert_transfection_process_rows(
+        self, plan_id: int, group_id, rows: list[dict]
+    ) -> list[dict]:
+        """按条件整体保存过程读数；空字符串表示清空该数值字段。"""
+        now = _now()
+        allowed = (
+            "d1_density",
+            "d1_viability",
+            "d1_diameter",
+            "d1_at",
+            "d35_density",
+            "d35_viability",
+            "d35_diameter",
+            "d35_at",
+            "harvest_density",
+            "harvest_viability",
+            "harvest_diameter",
+            "harvest_at",
+            "titer_mg_per_l",
+            "purity_percent",
+            "feed_volume_ml",
+            "note",
+        )
+        with self.tx() as conn:
+            for row in rows or []:
+                condition_id = str(row.get("condition_id") or "").strip()
+                if not condition_id:
+                    continue
+                values = [row.get(field) for field in allowed]
+                conn.execute(
+                    "INSERT INTO transfection_process("
+                    " plan_id, group_id, condition_id, batch_id, "
+                    + ", ".join(allowed)
+                    + ", updated_at) VALUES ("
+                    + ", ".join(["?"] * (4 + len(allowed) + 1))
+                    + ") ON CONFLICT(plan_id, condition_id) DO UPDATE SET "
+                    + "group_id=excluded.group_id, batch_id=excluded.batch_id, "
+                    + ", ".join(f"{field}=excluded.{field}" for field in allowed)
+                    + ", updated_at=excluded.updated_at",
+                    (
+                        int(plan_id),
+                        group_id,
+                        condition_id,
+                        str(row.get("batch_id") or "").strip(),
+                        *values,
+                        now,
+                    ),
+                )
+        return self.list_transfection_process(plan_id)
+
     def _transfection_plan_dict(self, row) -> dict:
         item = dict(row)
         item["settings"] = json.loads(item.pop("settings_json") or "{}")
@@ -1404,6 +1765,10 @@ class Database:
         measured_density=None,
         measured_at=None,
         stock_volume_ml=None,
+        project_id=None,
+        group_id=None,
+        vessel_type: str = "plate",
+        seeded_volume_ml=None,
         settings: dict | None = None,
         conditions: list[dict] | None = None,
     ) -> dict:
@@ -1412,9 +1777,10 @@ class Database:
             cursor = conn.execute(
                 "INSERT INTO transfection_plan("
                 " name, planned_at, cell_line, operator, note, measured_density,"
-                " measured_at, stock_volume_ml, settings_json, conditions_json,"
+                " measured_at, stock_volume_ml, project_id, group_id, vessel_type,"
+                " seeded_volume_ml, settings_json, conditions_json,"
                 " status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', ?, ?)",
                 (
                     name,
                     planned_at,
@@ -1424,6 +1790,10 @@ class Database:
                     measured_density,
                     measured_at,
                     stock_volume_ml,
+                    project_id,
+                    group_id,
+                    vessel_type,
+                    seeded_volume_ml,
                     json.dumps(settings or {}, ensure_ascii=False),
                     json.dumps(conditions or [], ensure_ascii=False),
                     now,
@@ -1433,14 +1803,30 @@ class Database:
             plan_id = cursor.lastrowid
         return {"plan_id": plan_id}
 
-    def list_transfection_plans(self, limit: int = 100) -> list[dict]:
+    def list_transfection_plans(
+        self,
+        limit: int = 100,
+        project_id: int | None = None,
+        group_id: int | None = None,
+    ) -> list[dict]:
+        clauses: list[str] = []
+        params: list = []
+        if project_id is not None:
+            clauses.append("project_id = ?")
+            params.append(int(project_id))
+        if group_id is not None:
+            clauses.append("group_id = ?")
+            params.append(int(group_id))
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        params.append(int(limit))
         with self.read() as conn:
             rows = conn.execute(
                 "SELECT plan_id, name, planned_at, cell_line, operator, note,"
                 " measured_density, measured_at, stock_volume_ml, settings_json,"
-                " conditions_json, run_id, status, created_at, updated_at "
-                "FROM transfection_plan ORDER BY plan_id DESC LIMIT ?",
-                (int(limit),),
+                " conditions_json, run_id, status, project_id, group_id,"
+                " vessel_type, seeded_volume_ml, created_at, updated_at "
+                f"FROM transfection_plan{where} ORDER BY plan_id DESC LIMIT ?",
+                params,
             ).fetchall()
         plans = []
         for row in rows:
@@ -1473,6 +1859,10 @@ class Database:
             "measured_density",
             "measured_at",
             "stock_volume_ml",
+            "project_id",
+            "group_id",
+            "vessel_type",
+            "seeded_volume_ml",
             "run_id",
             "status",
         }
