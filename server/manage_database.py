@@ -1,6 +1,6 @@
 """SQLite 访问层。
 
-数据模型见 docs/plan.md 第 2 节：
+数据模型见 docs/software_engineering_class/02-设计文档.md 第 2 节：
     batch / action / action_batch / count_record
 工艺配置见第 3 节：
     process_config（按 effective_from 取值，可追溯）

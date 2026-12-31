@@ -5,6 +5,10 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 细胞传代的小工具：把「计数 → 判断数据可不可信 → 算传代配方 → 打标签」这条流水线自动化，
 省下反复按计算器的时间。
 
+> ⚠️ **使用范围**：本项目面向可信实验室局域网，当前**没有身份验证**，
+> 请勿直接暴露到公网。它不是经过验证的 GxP/临床系统，安全说明见
+> [SECURITY.md](SECURITY.md)。
+
 ## 它做什么
 
 1. 输入几次细胞计数（×10⁶ cells/mL）

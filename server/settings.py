@@ -1,6 +1,6 @@
 """设备层配置加载（config.toml）。
 
-分层原则见 docs/plan.md 第 3 节：
+分层原则见 docs/software_engineering_class/02-设计文档.md 第 4 节：
   * 设备层：打印机 DPI、标签尺寸、字体、输出目录、数据库路径 —— 读本文件的配置
   * 工艺层：接种密度、QC 阈值、批次编号模板 —— 存数据库 process_config 表
 

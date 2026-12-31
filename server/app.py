@@ -801,7 +801,7 @@ def index():
         '<a href="/projects">项目</a> · '
         '<a href="/transfection/plans">转染实验方案</a> · '
         f'<a href="{page_links.api_base_url()}/api/health">健康检查</a> · '
-        "说明见 docs/plan.md"
+        "设计文档见 docs/software_engineering_class/02-设计文档.md"
     )
 
 
