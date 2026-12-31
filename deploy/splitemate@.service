@@ -1,8 +1,8 @@
 # SplitMate 的 systemd 模板单元（用户级，不需要 root）。
 #
 # 实例名 %i 就是角色：
-#   splitemate@api   → server/app.py    （Flask 接口，默认 :8010）
-#   splitemate@web   → client/main.py   （Flet 网页版，默认 :8550）
+#   splitemate@api   → server/api_app.py （纯数据 API，默认 :8010）
+#   splitemate@web   → client/main.py    （Flet 网页版，默认 :8550）
 #
 # 这是模板，不能直接拷进 systemd 目录：deploy/install.sh 会把下面的占位符
 # 换成真实路径，再装成 ~/.config/systemd/user/splitemate@.service。

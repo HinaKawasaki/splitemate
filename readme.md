@@ -25,7 +25,8 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 - **生长实验**：一个实验可包含多个瓶/条件，数周内每天可多次记录密度；Warning/Error 照常保存并标记；曲线数据与绘图接缝见 [docs/growth-experiment.md](docs/growth-experiment.md) 与 [docs/growth-plot-interface.md](docs/growth-plot-interface.md)
 - **转染 DNA/PEI 计算与记录**：按 SOP 配置的母液浓度与质量比，算出每孔/总量的 DNA、PEI、稀释液体积，支持损耗余量、双管分液、板型预设、移液下限与预稀释建议、一板多组；计算只算不写，可显式保存为转染记录（`TRANSFECT` 动作、配方快照、可选转染后批次）；记录效率/存活率（重复孔 RD/CV 判定），并生成可打印操作卡与 DNA/PEI 管标签（文档 [docs/transfection-calculator.md](docs/transfection-calculator.md)）
 - **转染实验方案**：长表 CSV 批量导入（同一条件多行 = 共转染多质粒）；转染前计数后逐条件决定稀释/浓缩，按每 10⁶ 细胞剂量计算实际 DNA；独立 Web 操作指导表（A4 每页 6 个条件框、自动分页）；导出 CSV/XLSX；执行后可保存为转染记录（文档 [docs/transfection-plan.md](docs/transfection-plan.md)）
-- **CHO 项目与转染过程追踪**：按项目组织多个不同日期的实验组，记录各组的批次号、细胞代次、培养基批号与摇床；宽表设计导入（18 条件）自动展开为双质粒 A/B 1:1 共转染；10 mL 生物反应管、每管 0.5+0.5 mL 复合物；A4 操作表打印批次号与固定 SOP；D1/D3-5/收获密度/活率/直径与表达量/纯度可作过程追踪并导出（文档 [docs/cho-project.md](docs/cho-project.md)）
+- **项目与转染过程追踪**：按项目组织多个不同日期的实验组，未执行时可编辑；项目级 1..N 可变长质粒列表（支持 1 个/3 个以上），宽表总 DNA 按质量比拆分；每管最终复合物；A4 操作表打印批次号与固定 SOP；过程追踪与同一天多次测量；项目级绝对密度容差，计数后按目标密度弹窗给出稀释/浓缩方案、确认日志与复测循环（文档 [docs/cho-project.md](docs/cho-project.md)）
+- **基础计数与按路径导入**：Flet 顶层「计数」或 `/counts` 先独立计数并保存均值/RD/CV/判定；再按「模块 / 项目 / 操作」搜索目标，导入常规传代（Flet 直接带出计数）、生长实验某瓶某天、转染项目某条件某阶段（文档 [docs/basic-count.md](docs/basic-count.md)）
 - **标签自动适配**：批次号过长时自动缩小字号，不会被裁掉
 - **批次谱系**：动作与批次用「动作 + 边」模型记录，SPLIT／MERGE／TRANSFECT 同一套结构（传代与转染记录在用）
 - **细胞用途 → 目标密度**：按「对数期范围 / 期望密度 / 间隔」规划 C2；页面与接口已就绪，算法待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明 [docs/density-module.md](docs/density-module.md)）
@@ -35,11 +36,16 @@ Cell passage calculator and label printer for wet labs — from counting cells t
 ```bash
 pip install -r requirements.txt
 
-./run_server.sh          # 服务端，默认 http://127.0.0.1:8010
+./run_server.sh          # 纯 API，默认 http://127.0.0.1:8010
 ./run_client.sh          # 另一个终端，启动客户端
 ```
 
-首次启动后打开 **http://127.0.0.1:8010/settings** 填写本实验室的工艺参数——
+8010 只提供 `/api`；项目、基础计数、方案列表/详情/计数/密度/过程追踪、
+保存转染记录/导出/重新导入/CSV 文件选择/A4 打印、设置已在 Flet 8550；
+页面服务 8551 已停用（代码仅作历史回退与测试）。
+`GET /api` 返回英文索引与端点列表；外部 API 错误默认英文
+（Flet 客户端带 `X-SplitMate-Client: flet` 保留中文详情）。
+首次启动后在 Flet 顶部「⚙ 设置」填写本实验室的工艺参数——
 数据库里初始写入的是**示例值**，不改会算错。
 
 ### 指定 Python 解释器
@@ -68,7 +74,8 @@ GitHub Releases 下载，国内网络可能只有十几 KB/s。如果下载太�
 deploy/install.sh --api-url http://192.168.1.10:8010   # 手机能访问的后端地址
 ```
 
-会装成 `splitemate@api`（8010）和 `splitemate@web`（8550）两个实例，
+会装成 `splitemate@api`（8010，纯 API）和 `splitemate@web`（8550，Flet）
+两个实例，
 日志进 journald。细节、运维命令和排障见 [deploy/README.md](deploy/README.md)。
 
 ## 遇到问题
@@ -165,10 +172,18 @@ SPLITEMATE_HOST=0.0.0.0 ./run_server.sh
 | GET | `/transfection/plans` | 转染实验方案页面（批量导入表单） |
 | GET | `/transfection/plans/<id>` | 方案详情（计数更新、稀释/浓缩、保存为转染记录） |
 | GET | `/transfection/plans/<id>/sheet` | A4 操作指导表（每页 6 个条件框） |
-| GET/POST | `/projects/new` | 新建 CHO 项目（3 组批次/日期/代次/培养基/摇床 + 宽表设计） |
+| GET/POST | `/projects/new` | 新建项目（1–3 组批次/日期/代次/培养基/摇床 + 宽表设计） |
 | GET | `/projects`、`/projects/<id>` | 项目列表 / 项目详情与生成各组方案 |
+| GET/POST | `/projects/<id>/edit` | 编辑未执行项目并重算组方案 |
 | POST | `/projects/<id>/groups/<gid>/plan` | 为第 N 组生成方案 |
 | GET/POST | `/transfection/plans/<id>/process` | 转染过程追踪（D1/D3-5/收获/表达量/纯度） |
+| GET/POST | `/transfection/plans/<id>/measurements` | 同条件/阶段/日期多次测量 |
+| GET/POST | `/counts`、`/counts/<id>` | 基础计数列表 / 结果与目标搜索 |
+| POST | `/counts/<id>/import-growth`、`import-process` | 导入生长测量 / 转染过程测量 |
+| GET | `/api/basic-counts/<id>` | 客户端带出基础计数 |
+| GET/POST | `/api/basic-counts` | Flet 计数列表/新增 |
+| GET | `/api/basic-counts/<id>/targets` | Flet 目标搜索 |
+| POST | `/api/basic-counts/<id>/import-growth`、`.../import-process` | Flet 导入生长/过程 |
 | GET/POST | `/api/transfection/plans` | 方案列表 / JSON 创建（`csv_text`） |
 | GET/PATCH | `/api/transfection/plans/<id>` | 方案详情 / 更新计数或条件 |
 | POST | `/api/transfection/plans/<id>/run` | 方案保存为转染记录 |

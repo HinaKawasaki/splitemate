@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 启动 SplitMate 服务端
+# 启动 SplitMate 纯数据 API 服务端（/api）
 #
 # 解释器解析顺序：$SPLITEMATE_PYTHON -> $ROOT/.venv -> python3
 # 选中的解释器必须能 import flask 和 PIL，否则直接报错。
@@ -32,4 +32,4 @@ if [ -z "$PYTHON" ]; then
 fi
 
 echo "使用解释器：$PYTHON"
-exec "$PYTHON" "$ROOT/server/app.py" "$@"
+exec "$PYTHON" "$ROOT/server/api_app.py" "$@"

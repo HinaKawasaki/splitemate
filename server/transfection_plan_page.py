@@ -8,6 +8,8 @@ from __future__ import annotations
 import datetime as dt
 from html import escape
 
+import density_adjust
+from page_links import api_base_url
 from transfection_plan import ADJUSTMENT_LABELS, PLAN_SETTING_FIELDS
 
 BASE_CSS = """
@@ -267,10 +269,10 @@ def render_list(
   </p>
   <p class="actions">
     <a class="btn secondary" href="{_e(home_url)}">返回首页</a>
-    <a class="btn" href="/projects/new">新建 CHO 项目</a>
+    <a class="btn" href="/projects/new">新建项目</a>
     <a class="btn secondary" href="/projects">项目列表</a>
     <a class="btn secondary" href="/settings">工艺设置</a>
-    <a class="btn secondary" href="/api/transfection/plans/import-template.csv"
+    <a class="btn secondary" href="{api_base_url()}/api/transfection/plans/import-template.csv"
        download>下载长表 CSV 模板</a>
   </p>
   {_banner(message, error)}
@@ -415,6 +417,7 @@ def render_detail(
     message: str | None = None,
     error: str | None = None,
     batches: list[dict] | None = None,
+    density_groups: list[dict] | None = None,
 ) -> str:
     plan_id = int(plan["plan_id"])
     settings = plan.get("settings") or {}
@@ -468,6 +471,49 @@ def render_detail(
         if plan_warnings
         else ""
     )
+    density_groups = density_groups or []
+    alert_groups = [
+        group
+        for group in density_groups
+        if group.get("status") in ("NEEDS_ACTION", "AWAITING_RECOUNT")
+    ]
+    density_dialog = ""
+    if alert_groups:
+        cards = []
+        for group in alert_groups:
+            target = group["target_density"]
+            action = group.get("action")
+            if action in ("dilute", "concentrate"):
+                control = (
+                    "<form method='post' "
+                    f"action='/transfection/plans/{plan_id}/density/confirm'>"
+                    f"<input type='hidden' name='target_density' value='{target}'>"
+                    "<button type='submit'>确认已执行并记录日志</button></form>"
+                )
+            else:
+                control = (
+                    f'<a class="btn" href="/transfection/plans/{plan_id}/density">'
+                    "填写复测结果</a>"
+                )
+            cards.append(
+                "<div class='density-alert-item'>"
+                f"<b>目标密度 {_n(target)} ×10⁶ cells/mL</b>"
+                f"<p>{_e(density_adjust.describe(group))}</p>"
+                f"{control}</div>"
+            )
+        density_dialog = f"""
+  <dialog open id="density-dialog">
+    <h2>密度调整提示</h2>
+    <p>以下目标密度需要操作或等待复测；确认后会记录日志并进入复测。</p>
+    {''.join(cards)}
+    <p class="actions">
+      <a class="btn secondary" href="/transfection/plans/{plan_id}/density">
+        进入完整密度调整页面</a>
+      <button type="button" onclick="document.getElementById('density-dialog').close()">
+        稍后处理</button>
+    </p>
+  </dialog>
+"""
     conditions_html = "".join(
         _condition_card(condition, plan) for condition in plan.get("conditions") or []
     )
@@ -499,7 +545,7 @@ def render_detail(
     if recorded:
         commit_html = (
             f'<div class="banner ok">已保存为转染记录 #{_e(run_id)}。'
-            f' <a href="/api/transfection/runs/{_e(run_id)}/card" target="_blank" '
+            f' <a href="/transfection/runs/{_e(run_id)}/card" target="_blank" '
             'rel="noopener">查看转染操作卡</a></div>'
         )
     elif measured is None:
@@ -567,9 +613,14 @@ def render_detail(
 <head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>方案 #{plan_id} · {_e(plan.get("name"))}</title>
-<style>{BASE_CSS}</style>
+<style>{BASE_CSS}
+dialog#density-dialog {{ max-width: 680px; border: 1px solid #333;
+  border-radius: 10px; padding: 18px; }}
+.density-alert-item {{ border-top: 1px solid #ddd; padding: 8px 0; }}
+</style>
 </head>
 <body><main>
+  {density_dialog}
   <h1>方案 #{plan_id} · {_e(plan.get("name"))}</h1>
   <p class="actions">
     <a class="btn secondary" href="/transfection/plans">返回方案列表</a>
@@ -577,9 +628,10 @@ def render_detail(
     <a class="btn" target="_blank" rel="noopener"
        href="/transfection/plans/{plan_id}/sheet">打开操作指导表（新页面）</a>
     <a class="btn secondary" href="/transfection/plans/{plan_id}/process">转染过程追踪</a>
-    <a class="btn secondary" href="/api/transfection/plans/{plan_id}/export.csv">导出 CSV</a>
-    <a class="btn secondary" href="/api/transfection/plans/{plan_id}/export.xlsx">导出 XLSX</a>
-    <a class="btn secondary" href="/api/transfection/plans/import-template.csv"
+    <a class="btn secondary" href="/transfection/plans/{plan_id}/density">密度调整</a>
+    <a class="btn secondary" href="{api_base_url()}/api/transfection/plans/{plan_id}/export.csv">导出 CSV</a>
+    <a class="btn secondary" href="{api_base_url()}/api/transfection/plans/{plan_id}/export.xlsx">导出 XLSX</a>
+    <a class="btn secondary" href="{api_base_url()}/api/transfection/plans/import-template.csv"
        download>下载导入模板</a>
   </p>
   {_banner(message, error)}

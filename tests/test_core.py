@@ -21,6 +21,9 @@ bootstrap()
 
 import density  # noqa: E402
 import functions  # noqa: E402
+import basic_count_page  # noqa: E402
+import app_split  # noqa: E402
+import density_adjust  # noqa: E402
 import manage_database as db_module  # noqa: E402
 import pending_counts  # noqa: E402
 import settings  # noqa: E402
@@ -28,6 +31,7 @@ import transfection  # noqa: E402
 import transfection_plan  # noqa: E402
 import transfection_plan_export  # noqa: E402
 import transfection_plan_page  # noqa: E402
+import transfection_process_page  # noqa: E402
 import project  # noqa: E402
 
 
@@ -41,6 +45,29 @@ def main() -> int:
     try:
         database = db_module.Database(db_path)
         report.check("建库", db_path.exists(), str(db_path))
+
+        api_app = app_split.make_api_app()
+        web_app = app_split.make_web_app()
+        api_rules = {
+            rule.rule for rule in api_app.url_map.iter_rules() if rule.endpoint != "static"
+        }
+        web_rules = {
+            rule.rule for rule in web_app.url_map.iter_rules() if rule.endpoint != "static"
+        }
+        api_client = api_app.test_client()
+        web_client = web_app.test_client()
+        report.check(
+            "API 与 WebUI 路由拆成两个独立应用",
+            all(rule == "/" or rule.startswith("/api") for rule in api_rules)
+            and "/projects" in web_rules
+            and not any(rule == "/api" or rule.startswith("/api/") for rule in web_rules)
+            and api_client.get("/api/health").status_code == 200
+            and api_client.get("/projects").status_code == 404
+            and api_client.get("/").is_json
+            and web_client.get("/projects").status_code == 200
+            and web_client.get("/api/health").status_code == 404,
+            f"api={sorted(api_rules)} web={sorted(web_rules)[:8]}",
+        )
 
         cfg = database.get_process_configs(on_date="2026-12-06")
         report.check("默认工艺配置非空", bool(cfg), str(cfg))
@@ -1323,13 +1350,39 @@ def main() -> int:
                     node_no += 1
                     wide_csv += f"{node_no},{target_density},{total_dose},{ratio}\n"
         project_form = dict(project.project_form_defaults())
+        project_form.update(
+            {
+                "name": "CHO 瞬转小试",
+                "cell_line": "CHO",
+                "vessel_type": "tube",
+                "vessel_label": "生物反应管",
+                "seeded_volume_ml": "10",
+                "medium_volume_ml": "0",
+                "complex_volume_ml": "0.5",
+                "complex_volume_mode": "per_tube_final",
+                "plasmid_a_name": "质粒A（轻链）",
+                "plasmid_a_target": "抗体轻链",
+                "plasmid_b_name": "质粒B（重链）",
+                "plasmid_b_target": "抗体重链",
+                "fixed_sop": project.DEFAULT_FIXED_SOP,
+                "group_1_date": "2026-12-31",
+                "group_1_prefix": "TF-20260101",
+                "group_1_count": "18",
+                "group_2_date": "2027-01-05",
+                "group_2_prefix": "TF20260108",
+                "group_2_count": "18",
+                "group_3_date": "2027-01-07",
+                "group_3_prefix": "TF20260115",
+                "group_3_count": "18",
+            }
+        )
         project_form["design_csv"] = wide_csv
         project_form["group_1_passage"] = "P12"
         project_form["group_1_media_lot"] = "M20261230"
         project_form["group_1_shaker"] = "S1"
         project_fields, project_groups = project.parse_project_form(project_form)
         report.check(
-            "项目默认值是 10 mL 生物反应管与每管 0.5 mL 复合物",
+            "CHO 项目数据是 10 mL 生物反应管与每管 0.5 mL 复合物",
             project_fields["cell_line"] == "CHO"
             and project_fields["seeded_volume_ml"] == 10.0
             and project_fields["vessel_type"] == "tube"
@@ -1352,6 +1405,19 @@ def main() -> int:
         project_row = database.get_project(created_project["project_id"])
         project_group_rows = database.list_project_groups(
             created_project["project_id"]
+        )
+        with database.tx() as conn:
+            conn.execute(
+                "UPDATE project SET plasmids_json = '[]' WHERE project_id = ?",
+                (created_project["project_id"],),
+            )
+            database._backfill_project_plasmids(conn)
+        project_row = database.get_project(created_project["project_id"])
+        report.check(
+            "旧 A/B 项目数据自动回填质粒列表",
+            len(project_row.get("plasmids") or []) == 2
+            and project_row["plasmids"][0]["name"] == "质粒A（轻链）"
+            and project_row["plasmids"][1]["name"] == "质粒B（重链）",
         )
         cho_plan_id = project.create_plan_for_group(
             database, project_row, project_group_rows[0]
@@ -1378,6 +1444,59 @@ def main() -> int:
                 for item in cho_first["plasmids"]
             ),
             str([(c["condition_id"], c.get("batch_id"), len(c.get("plasmids") or [])) for c in cho_computed["conditions"][:2]]),
+        )
+        three_form = dict(project_form)
+        for index, (name, ratio) in enumerate(
+            (("质粒X", "1"), ("质粒Y", "2"), ("质粒Z", "3"))
+        ):
+            three_form[f"plasmid_name_{index}"] = name
+            three_form[f"plasmid_target_{index}"] = f"目标{index + 1}"
+            three_form[f"plasmid_stock_{index}"] = "1.0"
+            three_form[f"plasmid_ratio_{index}"] = ratio
+        three_fields, three_groups = project.parse_project_form(three_form)
+        three_plan = project.build_plan_from_project(
+            {**three_fields, "project_id": project_row["project_id"]},
+            {
+                **three_groups[0],
+                "group_id": project_group_rows[0]["group_id"],
+            },
+        )
+        one_form = dict(project_form)
+        one_form["plasmid_name_0"] = "单质粒"
+        one_form["plasmid_target_0"] = "目标"
+        one_form["plasmid_stock_0"] = "1.0"
+        one_form["plasmid_ratio_0"] = "1"
+        one_fields, one_groups = project.parse_project_form(one_form)
+        one_plan = project.build_plan_from_project(
+            {**one_fields, "project_id": project_row["project_id"]},
+            {
+                **one_groups[0],
+                "group_id": project_group_rows[0]["group_id"],
+            },
+        )
+        report.check(
+            "质粒组分支持 1 个与 3 个（可变长列表）",
+            len(three_fields["plasmids"]) == 3
+            and len(one_fields["plasmids"]) == 1
+            and len(three_plan["conditions"][0]["plasmids"]) == 3
+            and len(one_plan["conditions"][0]["plasmids"]) == 1
+            and abs(
+                sum(
+                    item["dna_ug_per_million_cells"]
+                    for item in three_plan["conditions"][0]["plasmids"]
+                )
+                - 0.5
+            )
+            < 1e-5
+            and abs(
+                sum(
+                    item["dna_ug_per_million_cells"]
+                    for item in one_plan["conditions"][0]["plasmids"]
+                )
+                - 0.5
+            )
+            < 1e-5,
+            "1/3 质粒组分均能按质量比拆分",
         )
         report.check(
             "每管最终 0.5 mL：10 mL 体系下 18 条件均为 500/500 µL",
@@ -1415,6 +1534,36 @@ def main() -> int:
             and "生物反应管" in cho_detail
             and f"/transfection/plans/{cho_plan_id}/process" in cho_detail,
         )
+        edit_form = project.project_edit_form(project_row, project_group_rows)
+        edit_form["plasmids"][0]["dna_stock_ug_per_ul"] = "2.0"
+        edit_form["group_1_passage"] = "P13"
+        report.check(
+            "未执行项目可进入编辑",
+            database.project_is_editable(project_row["project_id"]) is True,
+        )
+        updated_project = project.edit_project(
+            database, project_row["project_id"], edit_form
+        )
+        edited_group = database.get_project_group(
+            project_group_rows[0]["group_id"]
+        )
+        edited_plan = database.get_transfection_plan(cho_plan_id)
+        edited_plan["project"] = updated_project
+        edited_plan["group"] = edited_group
+        cho_computed = transfection_plan.compute_plan(edited_plan)
+        cho_first = cho_computed["conditions"][0]
+        cho_last = cho_computed["conditions"][17]
+        cho_first_calc = cho_first["calculation"]
+        cho_last_calc = cho_last["calculation"]
+        report.check(
+            "未执行项目编辑后更新组并重算方案",
+            updated_project["dna_stock_a_ug_per_ul"] == 2.0
+            and edited_group["cell_passage"] == "P13"
+            and abs(
+                cho_first["plasmids"][0]["dna_stock_ug_per_ul"] - 2.0
+            )
+            < 1e-9,
+        )
         process_rows = database.upsert_transfection_process_rows(
             cho_plan_id,
             project_group_rows[0]["group_id"],
@@ -1438,6 +1587,91 @@ def main() -> int:
             and process_rows[0]["batch_id"] == "TF-20260101-1"
             and process_rows[0]["titer_mg_per_l"] == 120.5,
             str(process_rows[:1]),
+        )
+        first_measure = database.add_transfection_process_measurement(
+            cho_plan_id,
+            group_id=project_group_rows[0]["group_id"],
+            condition_id="N01",
+            batch_id="TF-20260101-1",
+            stage="D1",
+            measured_at="2026-12-31",
+            density=4.1,
+            viability=97.0,
+            diameter=12.5,
+        )
+        second_measure = database.add_transfection_process_measurement(
+            cho_plan_id,
+            group_id=project_group_rows[0]["group_id"],
+            condition_id="N01",
+            batch_id="TF-20260101-1",
+            stage="D1",
+            measured_at="2026-12-31",
+            density=4.3,
+            viability=98.0,
+            diameter=12.7,
+        )
+        measures = database.list_transfection_process_measurements(cho_plan_id)
+        measure_html = transfection_process_page.render_measurements(
+            cho_computed, measures
+        )
+        report.check(
+            "过程同一天可多次测量并显示均值和 CV",
+            first_measure["sample_no"] == 1
+            and second_measure["sample_no"] == 2
+            and len(measures) == 2
+            and "4.2" in measure_html
+            and "CV%" in measure_html
+            and database.count_transfection_process_measurements(cho_plan_id) == 2
+            and database.project_is_editable(project_row["project_id"]) is False
+            and next(
+                item
+                for item in database.list_projects(limit=200)
+                if item["project_id"] == project_row["project_id"]
+            )["executed_plan_count"]
+            == 1,
+            str(measures),
+        )
+        deleted = database.delete_transfection_process_measurement(
+            cho_plan_id, second_measure["measurement_id"]
+        )
+        report.check(
+            "过程多次测量可删除",
+            deleted
+            and len(database.list_transfection_process_measurements(cho_plan_id)) == 1,
+        )
+        basic_metrics = basic_count_page.compute_metrics(
+            database, [2.4, 2.6], "2026-12-31"
+        )
+        basic_row = database.create_basic_count(
+            raw_counts=[2.4, 2.6],
+            measured_at="2026-12-31",
+            batch_id="TF-20260101-1",
+            cell_line="CHO",
+            sample_name="第1组 N01",
+            **basic_metrics,
+        )
+        report.check(
+            "基础计数独立保存并计算均值/判定",
+            basic_row["count_id"] == 1
+            and basic_row["raw_counts"] == [2.4, 2.6]
+            and abs(basic_row["avg_density"] - 2.5) < 1e-9
+            and basic_row["sample_name"] == "第1组 N01"
+            and basic_row["verdict"],
+            str(basic_row),
+        )
+        dilution = density_adjust.operation(2.0, 3.0, 10.0, 0.1)
+        concentration = density_adjust.operation(6.0, 3.0, 10.0, 0.1)
+        within = density_adjust.operation(2.0, 2.05, 10.0, 0.1)
+        report.check(
+            "密度调整给出稀释/浓缩体积与项目容差判定",
+            dilution["action"] == "dilute"
+            and abs(dilution["stock_volume_ml"] - 20.0 / 3.0) < 1e-9
+            and abs(dilution["medium_volume_ml"] - 10.0 / 3.0) < 1e-9
+            and concentration["action"] == "concentrate"
+            and abs(concentration["stock_volume_ml"] - 20.0) < 1e-9
+            and abs(concentration["medium_volume_ml"] - 10.0) < 1e-9
+            and abs(concentration["supernatant_removed_ml"] - 10.0) < 1e-9
+            and within["status"] == "READY",
         )
         cho_computed["process"] = process_rows
         cho_workbook = openpyxl.load_workbook(
@@ -1497,6 +1731,9 @@ def main() -> int:
             plan_columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(transfection_plan)")
             }
+            project_columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(project)")
+            }
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -1506,10 +1743,21 @@ def main() -> int:
             migrated_version = conn.execute("PRAGMA user_version").fetchone()[0]
         report.check(
             "v5 旧库可迁移到项目层且旧方案保留",
-            migrated_version == 6
+            migrated_version == 10
             and {"project_id", "group_id", "vessel_type", "seeded_volume_ml"}
             <= plan_columns
-            and {"project", "project_group", "transfection_process"} <= tables
+            and {"plasmids_json", "density_tolerance", "plasmid_a_name"}
+            <= project_columns
+            and {
+                "project",
+                "project_group",
+                "transfection_process",
+                "transfection_process_measurement",
+                "basic_count",
+                "density_work",
+                "density_adjustment_log",
+            }
+            <= tables
             and migrated_plan["name"] == "旧方案"
             and migrated_plan["vessel_type"] == "plate"
             and migrated_plan["project_id"] is None,

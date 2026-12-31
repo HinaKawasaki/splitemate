@@ -34,17 +34,31 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, jsonify, redirect, request, send_file, url_for
+from flask import (
+    Flask,
+    abort,
+    current_app,
+    jsonify,
+    redirect,
+    request,
+    send_file,
+    url_for,
+)
 
 import io
+import json
 
 import PIL.Image as Image
 
 import density
 import functions
+import basic_count_page
+import density_adjust
+import density_adjust_page
 import growth_plot
 import manage_database as db_module
 import pending_counts as pending_module
+import page_links
 import settings as settings_module
 import settings_page
 import transfection
@@ -59,6 +73,7 @@ import transfection_process_page
 log = logging.getLogger(__name__)
 
 app = Flask(__name__)
+app.json.ensure_ascii = True
 
 LABEL_NAME_RE = re.compile(r"^[A-Za-z0-9]{1,32}\.bmp$")
 
@@ -96,6 +111,67 @@ def _allow_cross_origin(response):
     response.headers.setdefault("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
     response.headers.setdefault("Access-Control-Allow-Headers", "Content-Type")
     return response
+
+
+_API_CJK = re.compile(r"[\u3400-\u9fff]")
+
+
+def _api_english_error(status: int) -> str:
+    return {
+        400: "Invalid request",
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not found",
+        405: "Method not allowed",
+        409: "Conflict",
+        422: "Unprocessable entity",
+        500: "Internal server error",
+    }.get(status, "Request failed")
+
+
+@app.after_request
+def _english_api_errors(response):
+    """外部调用 /api 默认返回英文错误；Flet 客户端保留中文详细提示。"""
+    if request.path.startswith("/api") and response.is_json:
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+    if request.headers.get("X-SplitMate-Client", "").lower() == "flet":
+        return response
+    if not request.path.startswith("/api"):
+        return response
+    if not response.is_json or response.status_code < 400:
+        return response
+    data = response.get_json(silent=True)
+    if not isinstance(data, dict):
+        return response
+    message = data.get("error")
+    if data.get("ok") is False and isinstance(message, str) and _API_CJK.search(message):
+        data["error"] = _api_english_error(response.status_code)
+        response.set_data(
+            json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+        )
+        response.headers["Content-Type"] = "application/json; charset=utf-8"
+    return response
+
+
+@app.errorhandler(404)
+def _not_found(error):
+    if request.path.startswith("/api"):
+        return jsonify({"ok": False, "error": "Not found"}), 404
+    return "Not Found", 404, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.errorhandler(405)
+def _method_not_allowed(error):
+    if request.path.startswith("/api"):
+        return jsonify({"ok": False, "error": "Method not allowed"}), 405
+    return "Method Not Allowed", 405, {"Content-Type": "text/html; charset=utf-8"}
+
+
+@app.errorhandler(500)
+def _internal_error(error):
+    if request.path.startswith("/api"):
+        return jsonify({"ok": False, "error": "Internal server error"}), 500
+    return "Internal Server Error", 500, {"Content-Type": "text/html; charset=utf-8"}
 
 
 @app.before_request
@@ -722,10 +798,31 @@ def index():
     return (
         "Welcome to SplitMate!<br>"
         '<a href="/settings">工艺设置</a> · '
-        '<a href="/projects">CHO 项目</a> · '
+        '<a href="/projects">项目</a> · '
         '<a href="/transfection/plans">转染实验方案</a> · '
-        '<a href="/api/health">健康检查</a> · '
+        f'<a href="{page_links.api_base_url()}/api/health">健康检查</a> · '
         "说明见 docs/plan.md"
+    )
+
+
+@app.get("/api")
+@app.get("/api/")
+def api_root_index():
+    return jsonify(
+        {
+            "ok": True,
+            "service": "SplitMate API",
+            "version": functions.VERSION,
+            "api": "/api",
+            "health": "/api/health",
+            "endpoints": sorted(
+                {
+                    rule.rule
+                    for rule in current_app.url_map.iter_rules()
+                    if rule.rule.startswith("/api")
+                }
+            ),
+        }
     )
 
 
@@ -1306,8 +1403,7 @@ def _label_number(value) -> str:
         return "-"
 
 
-@app.get("/api/transfection/runs/<int:run_id>/card")
-@api_route
+@app.get("/transfection/runs/<int:run_id>/card")
 def get_transfection_card(run_id: int):
     """转染操作卡（可打印 HTML，只读快照）。"""
     database = get_db()
@@ -1719,6 +1815,523 @@ def project_create_page():
         )
 
 
+@app.get("/projects/<int:project_id>/edit")
+def project_edit_page(project_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    if project_row is None:
+        abort(404, description="项目不存在")
+    if not database.project_is_editable(project_id):
+        abort(400, description="项目已执行或已有过程数据，不能编辑")
+    groups = database.list_project_groups(project_id)
+    return project_page.render_edit(
+        project.project_edit_form(project_row, groups),
+        project_id,
+        home_url=_web_home_url(),
+    )
+
+
+@app.post("/projects/<int:project_id>/edit")
+def project_edit_save(project_id: int):
+    database = get_db()
+    if database.get_project(project_id) is None:
+        abort(404, description="项目不存在")
+    form_payload = dict(request.form)
+    try:
+        form_payload["design_csv"] = _read_uploaded_csv(
+            form_payload.get("design_csv", ""), field_name="design_file"
+        )
+        project.edit_project(database, project_id, form_payload)
+    except ValueError as exc:
+        return (
+            project_page.render_edit(
+                form_payload,
+                project_id,
+                error=str(exc),
+                home_url=_web_home_url(),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("project_detail_page", project_id=project_id, updated=1)
+    )
+
+
+@app.get("/counts")
+def basic_count_list_page():
+    database = get_db()
+    return basic_count_page.render_list(
+        database.list_basic_counts(limit=100),
+        database.list_batches(limit=200),
+        home_url=_web_home_url(),
+    )
+
+
+@app.post("/counts")
+def basic_count_create_page():
+    database = get_db()
+    try:
+        payload = basic_count_page.parse_count_form(request.form)
+        if payload.get("batch_id"):
+            batch = database.get_batch(payload["batch_id"])
+            if batch is None:
+                raise ValueError(f"批次不存在：{payload['batch_id']}")
+            if not payload.get("cell_line"):
+                payload["cell_line"] = str(batch.get("cell_line") or "")
+        metrics = basic_count_page.compute_metrics(
+            database, payload["raw_counts"], payload["measured_at"]
+        )
+        count = database.create_basic_count(**payload, **metrics)
+    except ValueError as exc:
+        return (
+            basic_count_page.render_list(
+                database.list_basic_counts(limit=100),
+                database.list_batches(limit=200),
+                error=str(exc),
+                home_url=_web_home_url(),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("basic_count_detail_page", count_id=count["count_id"], saved=1)
+    )
+
+
+def _basic_count_targets(count: dict) -> list[dict]:
+    return basic_count_page.build_targets(get_db(), count, _web_home_url())
+
+
+@app.get("/counts/<int:count_id>")
+def basic_count_detail_page(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        abort(404, description="基础计数不存在")
+    message = None
+    if request.args.get("imported") == "growth":
+        message = "已导入生长实验测量"
+    elif request.args.get("imported") == "process":
+        message = "已导入转染过程测量"
+    elif request.args.get("saved"):
+        message = "基础计数已保存"
+    return basic_count_page.render_detail(
+        count,
+        _basic_count_targets(count),
+        message=message,
+    )
+
+
+@app.post("/counts/<int:count_id>/import-growth")
+def basic_count_import_growth(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        abort(404, description="基础计数不存在")
+    try:
+        experiment_id = int(request.form.get("experiment_id"))
+        arm_id = int(request.form.get("arm_id"))
+        experiment = database.get_growth_experiment(experiment_id)
+        if experiment is None:
+            raise ValueError("生长实验不存在")
+        arm = next(
+            (
+                item
+                for item in database.list_growth_arms(experiment_id)
+                if int(item["arm_id"]) == arm_id
+            ),
+            None,
+        )
+        if arm is None:
+            raise ValueError("生长实验瓶不存在")
+        on_date = _parse_date(request.form.get("measured_at"))
+        measured_dt = dt.datetime.combine(on_date, dt.time(12, 0))
+        started = _parse_datetime(experiment.get("started_at"), "实验开始时间")
+        if measured_dt < started:
+            raise ValueError("测量时间不能早于实验开始时间")
+        rows = [
+            {
+                "arm_id": arm_id,
+                "batch_id": arm["batch_id"],
+                "counts": count["raw_counts"],
+                "metrics": {
+                    "n": len(count["raw_counts"]),
+                    "avg": count["avg_density"],
+                    "rd": count["rd"],
+                    "cv": count["cv"],
+                    "range": count["range_value"],
+                },
+                "verdict": count["verdict"],
+                "message": count.get("check_details") or "",
+                "note": f"基础计数 #{count_id}",
+            }
+        ]
+        database.record_growth_measurements(
+            experiment_id=experiment_id,
+            measured_at=measured_dt.isoformat(timespec="seconds"),
+            operator=count.get("operator") or "",
+            note=f"基础计数 #{count_id}",
+            rows=rows,
+        )
+    except ValueError as exc:
+        return (
+            basic_count_page.render_detail(
+                count,
+                _basic_count_targets(count),
+                error=str(exc),
+            ),
+            400,
+        )
+    return redirect(
+        url_for(
+            "basic_count_detail_page",
+            count_id=count_id,
+            imported="growth",
+        )
+    )
+
+
+@app.post("/counts/<int:count_id>/import-process")
+def basic_count_import_process(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        abort(404, description="基础计数不存在")
+    try:
+        plan_id = int(request.form.get("plan_id"))
+        plan = database.get_transfection_plan(plan_id)
+        if plan is None:
+            raise ValueError("转染方案不存在")
+        condition_id = str(request.form.get("condition_id") or "").strip()
+        condition = next(
+            (
+                item
+                for item in plan.get("conditions") or []
+                if str(item.get("condition_id") or "") == condition_id
+            ),
+            None,
+        )
+        if condition is None:
+            raise ValueError("方案条件不存在")
+        stage = str(request.form.get("stage") or "").strip()
+        if stage not in transfection_process_page.PROCESS_STAGES:
+            raise ValueError("过程阶段无效")
+        on_date = _parse_date(request.form.get("measured_at"))
+        database.add_transfection_process_measurement(
+            plan_id,
+            group_id=plan.get("group_id"),
+            condition_id=condition_id,
+            batch_id=str(condition.get("batch_id") or ""),
+            stage=stage,
+            measured_at=on_date.isoformat(),
+            density=count["avg_density"],
+            viability=count["viability"],
+            diameter=count["diameter"],
+            note=f"基础计数 #{count_id}",
+            operator=count.get("operator") or "",
+        )
+    except ValueError as exc:
+        return (
+            basic_count_page.render_detail(
+                count,
+                _basic_count_targets(count),
+                error=str(exc),
+            ),
+            400,
+        )
+    return redirect(
+        url_for(
+            "basic_count_detail_page",
+            count_id=count_id,
+            imported="process",
+        )
+    )
+
+
+@app.get("/api/basic-counts/<int:count_id>")
+@api_route
+def api_basic_count_detail(count_id: int):
+    count = get_db().get_basic_count(count_id)
+    if count is None:
+        return jsonify({"ok": False, "error": f"基础计数不存在：{count_id}"}), 404
+    return jsonify({"ok": True, "count": count})
+
+
+@app.get("/api/basic-counts")
+@api_route
+def api_basic_count_list():
+    try:
+        limit = int(request.args.get("limit", 100))
+    except ValueError:
+        raise ValueError("limit 必须是整数") from None
+    counts = get_db().list_basic_counts(limit=max(1, min(limit, 200)))
+    return jsonify({"ok": True, "count": len(counts), "counts": counts})
+
+
+@app.post("/api/basic-counts")
+@api_route
+def api_basic_count_create():
+    database = get_db()
+    payload = _payload()
+    if isinstance(payload.get("raw_counts"), (list, tuple)):
+        payload = dict(payload)
+        payload["raw_counts"] = " ".join(
+            str(value) for value in payload["raw_counts"]
+        )
+    parsed = basic_count_page.parse_count_form(payload)
+    if parsed.get("batch_id"):
+        batch = database.get_batch(parsed["batch_id"])
+        if batch is None:
+            raise ValueError(f"批次不存在：{parsed['batch_id']}")
+        if not parsed.get("cell_line"):
+            parsed["cell_line"] = str(batch.get("cell_line") or "")
+    metrics = basic_count_page.compute_metrics(
+        database, parsed["raw_counts"], parsed["measured_at"]
+    )
+    count = database.create_basic_count(**parsed, **metrics)
+    return jsonify({"ok": True, "count": count})
+
+
+@app.get("/api/basic-counts/<int:count_id>/targets")
+@api_route
+def api_basic_count_targets(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        return jsonify({"ok": False, "error": f"基础计数不存在：{count_id}"}), 404
+    return jsonify(
+        {
+            "ok": True,
+            "count": count,
+            "targets": basic_count_page.build_targets(
+                database, count, _web_home_url()
+            ),
+        }
+    )
+
+
+@app.post("/api/basic-counts/<int:count_id>/import-growth")
+@api_route
+def api_basic_count_import_growth(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        return jsonify({"ok": False, "error": f"基础计数不存在：{count_id}"}), 404
+    payload = _payload()
+    try:
+        experiment_id = int(payload.get("experiment_id"))
+        arm_id = int(payload.get("arm_id"))
+    except (TypeError, ValueError):
+        raise ValueError("缺少有效的 experiment_id / arm_id") from None
+    experiment = database.get_growth_experiment(experiment_id)
+    if experiment is None:
+        raise ValueError("生长实验不存在")
+    arm = next(
+        (
+            item
+            for item in database.list_growth_arms(experiment_id)
+            if int(item["arm_id"]) == arm_id
+        ),
+        None,
+    )
+    if arm is None:
+        raise ValueError("生长实验瓶不存在")
+    on_date = _parse_date(payload.get("measured_at"))
+    measured_dt = dt.datetime.combine(on_date, dt.time(12, 0))
+    started = _parse_datetime(experiment.get("started_at"), "实验开始时间")
+    if measured_dt < started:
+        raise ValueError("测量时间不能早于实验开始时间")
+    created = database.record_growth_measurements(
+        experiment_id=experiment_id,
+        measured_at=measured_dt.isoformat(timespec="seconds"),
+        operator=count.get("operator") or "",
+        note=f"基础计数 #{count_id}",
+        rows=[
+            {
+                "arm_id": arm_id,
+                "batch_id": arm["batch_id"],
+                "counts": count["raw_counts"],
+                "metrics": {
+                    "n": len(count["raw_counts"]),
+                    "avg": count["avg_density"],
+                    "rd": count["rd"],
+                    "cv": count["cv"],
+                    "range": count["range_value"],
+                },
+                "verdict": count["verdict"],
+                "message": count.get("check_details") or "",
+                "note": f"基础计数 #{count_id}",
+            }
+        ],
+    )
+    return jsonify({"ok": True, "measurements": created})
+
+
+@app.post("/api/basic-counts/<int:count_id>/import-process")
+@api_route
+def api_basic_count_import_process(count_id: int):
+    database = get_db()
+    count = database.get_basic_count(count_id)
+    if count is None:
+        return jsonify({"ok": False, "error": f"基础计数不存在：{count_id}"}), 404
+    payload = _payload()
+    try:
+        plan_id = int(payload.get("plan_id"))
+    except (TypeError, ValueError):
+        raise ValueError("缺少有效的 plan_id") from None
+    plan = database.get_transfection_plan(plan_id)
+    if plan is None:
+        raise ValueError("转染方案不存在")
+    condition_id = str(payload.get("condition_id") or "").strip()
+    condition = next(
+        (
+            item
+            for item in plan.get("conditions") or []
+            if str(item.get("condition_id") or "") == condition_id
+        ),
+        None,
+    )
+    if condition is None:
+        raise ValueError("方案条件不存在")
+    stage = str(payload.get("stage") or "").strip()
+    if stage not in transfection_process_page.PROCESS_STAGES:
+        raise ValueError("过程阶段无效")
+    on_date = _parse_date(payload.get("measured_at"))
+    measurement = database.add_transfection_process_measurement(
+        plan_id,
+        group_id=plan.get("group_id"),
+        condition_id=condition_id,
+        batch_id=str(condition.get("batch_id") or ""),
+        stage=stage,
+        measured_at=on_date.isoformat(),
+        density=count["avg_density"],
+        viability=count["viability"],
+        diameter=count["diameter"],
+        note=f"基础计数 #{count_id}",
+        operator=count.get("operator") or "",
+    )
+    return jsonify({"ok": True, "measurement": measurement})
+
+
+@app.get("/api/projects")
+@api_route
+def api_project_list():
+    try:
+        limit = int(request.args.get("limit", 200))
+    except ValueError:
+        raise ValueError("limit 必须是整数") from None
+    projects = get_db().list_projects(limit=max(1, min(limit, 200)))
+    return jsonify({"ok": True, "count": len(projects), "projects": projects})
+
+
+@app.get("/api/projects/form-defaults")
+@api_route
+def api_project_form_defaults():
+    form = project.project_form_defaults()
+    form["plasmids"] = [
+        {
+            "name": form.get("plasmid_a_name") or "质粒A",
+            "target": form.get("plasmid_a_target") or "",
+            "dna_stock_ug_per_ul": form.get("dna_stock_a_ug_per_ul") or 1.0,
+            "mass_ratio": form.get("dna_mass_ratio_a") or 1,
+        },
+        {
+            "name": form.get("plasmid_b_name") or "质粒B",
+            "target": form.get("plasmid_b_target") or "",
+            "dna_stock_ug_per_ul": form.get("dna_stock_b_ug_per_ul") or 1.0,
+            "mass_ratio": form.get("dna_mass_ratio_b") or 1,
+        },
+    ]
+    return jsonify({"ok": True, "form": form})
+
+
+@app.post("/api/projects")
+@api_route
+def api_project_create():
+    database = get_db()
+    payload = _payload()
+    project_fields, groups = project.parse_project_form(payload)
+    created = database.create_project(**project_fields, groups=groups)
+    project_id = int(created["project_id"])
+    project_row = database.get_project(project_id)
+    group_rows = database.list_project_groups(project_id)
+    if (
+        str(project_fields.get("design_csv") or "").strip()
+        and group_rows
+        and project_row is not None
+    ):
+        project.create_plan_for_group(database, project_row, group_rows[0])
+    return jsonify({"ok": True, "project_id": project_id})
+
+
+@app.get("/api/projects/<int:project_id>")
+@api_route
+def api_project_detail(project_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    if project_row is None:
+        return jsonify({"ok": False, "error": f"项目不存在：{project_id}"}), 404
+    groups = database.list_project_groups(project_id)
+    plans = database.list_transfection_plans(limit=200, project_id=project_id)
+    try:
+        design_rows = project.parse_design_csv(
+            project_row.get("design_csv") or ""
+        )
+    except ValueError:
+        design_rows = []
+    return jsonify(
+        {
+            "ok": True,
+            "project": project_row,
+            "groups": groups,
+            "plans": plans,
+            "design_rows": design_rows,
+            "editable": database.project_is_editable(project_id),
+        }
+    )
+
+
+@app.get("/api/projects/<int:project_id>/edit-form")
+@api_route
+def api_project_edit_form(project_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    if project_row is None:
+        return jsonify({"ok": False, "error": f"项目不存在：{project_id}"}), 404
+    if not database.project_is_editable(project_id):
+        raise ValueError("项目已执行或已有过程数据，不能编辑")
+    form = project.project_edit_form(
+        project_row, database.list_project_groups(project_id)
+    )
+    return jsonify({"ok": True, "form": form})
+
+
+@app.patch("/api/projects/<int:project_id>")
+@api_route
+def api_project_update(project_id: int):
+    database = get_db()
+    if database.get_project(project_id) is None:
+        return jsonify({"ok": False, "error": f"项目不存在：{project_id}"}), 404
+    payload = _payload()
+    project.edit_project(database, project_id, payload)
+    return jsonify({"ok": True, "project_id": int(project_id)})
+
+
+@app.post("/api/projects/<int:project_id>/groups/<int:group_id>/plan")
+@api_route
+def api_project_group_plan(project_id: int, group_id: int):
+    database = get_db()
+    project_row = database.get_project(project_id)
+    group = database.get_project_group(group_id)
+    if (
+        project_row is None
+        or group is None
+        or int(group["project_id"]) != int(project_id)
+    ):
+        return jsonify({"ok": False, "error": "项目或实验组不存在"}), 404
+    plan_id = project.create_plan_for_group(database, project_row, group)
+    return jsonify({"ok": True, "plan_id": int(plan_id)})
+
+
 @app.get("/projects/<int:project_id>")
 def project_detail_page(project_id: int):
     database = get_db()
@@ -1734,6 +2347,8 @@ def project_detail_page(project_id: int):
     message = None
     if request.args.get("created"):
         message = "项目已创建，第 1 组方案已生成"
+    elif request.args.get("updated"):
+        message = "项目已更新，未执行方案已重新生成"
     return project_page.render_detail(
         project_row,
         groups,
@@ -1741,6 +2356,7 @@ def project_detail_page(project_id: int):
         design_rows,
         message=message,
         home_url=_web_home_url(),
+        editable=database.project_is_editable(project_id),
     )
 
 
@@ -1856,8 +2472,14 @@ def transfection_plan_detail_page(plan_id: int):
     elif request.args.get("recorded"):
         message = f'已保存为转染记录 #{plan.get("run_id")}'
     batches = get_db().list_batches(limit=200)
+    density_groups = []
+    if plan.get("measured_density") is not None:
+        density_groups = density_adjust.sync_work(get_db(), plan)
     return transfection_plan_page.render_detail(
-        plan, message=message, batches=batches
+        plan,
+        message=message,
+        batches=batches,
+        density_groups=density_groups,
     )
 
 
@@ -1867,9 +2489,13 @@ def transfection_plan_process_page(plan_id: int):
     if plan is None:
         abort(404, description="转染实验方案不存在")
     process_rows = get_db().list_transfection_process(plan_id)
+    measurement_count = get_db().count_transfection_process_measurements(plan_id)
     message = "过程读数已保存" if request.args.get("saved") else None
     return transfection_process_page.render(
-        plan, process_rows, message=message
+        plan,
+        process_rows,
+        message=message,
+        measurement_count=measurement_count,
     )
 
 
@@ -1892,11 +2518,69 @@ def transfection_plan_process_save(plan_id: int):
                 plan,
                 database.list_transfection_process(plan_id),
                 error=str(exc),
+                measurement_count=database.count_transfection_process_measurements(
+                    plan_id
+                ),
             ),
             400,
         )
     return redirect(
         url_for("transfection_plan_process_page", plan_id=plan_id, saved=1)
+    )
+
+
+@app.get("/transfection/plans/<int:plan_id>/measurements")
+def transfection_plan_measurements_page(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    measurements = get_db().list_transfection_process_measurements(plan_id)
+    message = None
+    if request.args.get("saved"):
+        message = "测量已保存"
+    elif request.args.get("deleted"):
+        message = "测量已删除"
+    return transfection_process_page.render_measurements(
+        plan, measurements, message=message
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/measurements")
+def transfection_plan_measurements_save(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    database = get_db()
+    if request.form.get("delete_measurement"):
+        try:
+            measurement_id = int(request.form.get("delete_measurement"))
+        except ValueError:
+            measurement_id = -1
+        database.delete_transfection_process_measurement(plan_id, measurement_id)
+        return redirect(
+            url_for("transfection_plan_measurements_page", plan_id=plan_id, deleted=1)
+        )
+    try:
+        payload = transfection_process_page.parse_measurement_form(
+            request.form, plan.get("conditions") or []
+        )
+        database.add_transfection_process_measurement(
+            plan_id,
+            group_id=plan.get("group_id"),
+            **payload,
+        )
+    except ValueError as exc:
+        return (
+            transfection_process_page.render_measurements(
+                plan,
+                database.list_transfection_process_measurements(plan_id),
+                error=str(exc),
+                form=request.form,
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_plan_measurements_page", plan_id=plan_id, saved=1)
     )
 
 
@@ -1923,6 +2607,8 @@ def transfection_plan_update_page(plan_id: int):
     try:
         fields = transfection_plan.normalize_plan_update(payload)
         database.update_transfection_plan(plan_id, fields)
+        if "measured_density" in fields:
+            database.reset_density_work(plan_id)
     except ValueError as exc:
         return (
             transfection_plan_page.render_detail(
@@ -1934,6 +2620,133 @@ def transfection_plan_update_page(plan_id: int):
         )
     return redirect(
         url_for("transfection_plan_detail_page", plan_id=plan_id, updated=1)
+    )
+
+
+def _density_group(database, plan, target):
+    groups = density_adjust.sync_work(database, plan)
+    for group in groups:
+        if abs(float(group["target_density"]) - float(target)) < 1e-12:
+            return group
+    return None
+
+
+@app.get("/transfection/plans/<int:plan_id>/density")
+def transfection_density_page(plan_id: int):
+    database = get_db()
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    groups = []
+    if plan.get("measured_density") is not None:
+        groups = density_adjust.sync_work(database, plan)
+    message = None
+    if request.args.get("confirmed"):
+        message = "已记录密度调整操作，请复测后填写结果"
+    elif request.args.get("recounted"):
+        message = "复测密度已保存"
+    return density_adjust_page.render(
+        plan,
+        groups,
+        database.list_density_adjustment_logs(plan_id),
+        message=message,
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/density/confirm")
+def transfection_density_confirm(plan_id: int):
+    database = get_db()
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    try:
+        target = float(request.form.get("target_density"))
+        group = _density_group(database, plan, target)
+        if group is None:
+            raise ValueError("目标密度不存在")
+        if group.get("action") not in ("dilute", "concentrate"):
+            raise ValueError("当前目标密度不需要确认操作")
+        database.add_density_adjustment_log(
+            plan_id,
+            target_density=target,
+            from_density=group.get("current_density"),
+            action=group["action"],
+            stock_volume_ml=group.get("stock_volume_ml"),
+            medium_volume_ml=group.get("medium_volume_ml"),
+            supernatant_removed_ml=group.get("supernatant_removed_ml"),
+            operator=str(request.form.get("operator") or plan.get("operator") or ""),
+            note=str(request.form.get("note") or ""),
+        )
+        database.upsert_density_work(
+            plan_id,
+            target_density=target,
+            current_density=float(group["current_density"]),
+            tolerance=float(group["tolerance"]),
+            status="AWAITING_RECOUNT",
+        )
+    except (TypeError, ValueError) as exc:
+        return (
+            density_adjust_page.render(
+                plan,
+                density_adjust.sync_work(database, plan),
+                database.list_density_adjustment_logs(plan_id),
+                error=str(exc),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_density_page", plan_id=plan_id, confirmed=1)
+    )
+
+
+@app.post("/transfection/plans/<int:plan_id>/density/recount")
+def transfection_density_recount(plan_id: int):
+    database = get_db()
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        abort(404, description="转染实验方案不存在")
+    try:
+        target = float(request.form.get("target_density"))
+        result = float(request.form.get("result_density"))
+        if result <= 0:
+            raise ValueError("复测密度必须大于 0")
+        group = _density_group(database, plan, target)
+        if group is None:
+            raise ValueError("目标密度不存在")
+        database.add_density_adjustment_log(
+            plan_id,
+            target_density=target,
+            from_density=group.get("current_density"),
+            action="recount",
+            result_density=result,
+            operator=str(request.form.get("operator") or plan.get("operator") or ""),
+            note=str(request.form.get("note") or ""),
+        )
+        updated = density_adjust.operation(
+            target,
+            result,
+            float(group["working_volume_ml"]),
+            float(group["tolerance"]),
+        )
+        database.upsert_density_work(
+            plan_id,
+            target_density=target,
+            current_density=result,
+            tolerance=float(group["tolerance"]),
+            status=updated["status"],
+        )
+    except (TypeError, ValueError) as exc:
+        return (
+            density_adjust_page.render(
+                plan,
+                density_adjust.sync_work(database, plan),
+                database.list_density_adjustment_logs(plan_id),
+                error=str(exc),
+            ),
+            400,
+        )
+    return redirect(
+        url_for("transfection_density_page", plan_id=plan_id, recounted=1)
     )
 
 
@@ -2103,9 +2916,201 @@ def update_transfection_plan(plan_id: int):
     if not fields:
         raise ValueError("没有可更新的字段")
     updated = database.update_transfection_plan(plan_id, fields)
+    if "measured_density" in fields or "conditions" in fields:
+        database.reset_density_work(plan_id)
     if updated is None:
         return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
     return jsonify({"ok": True, "plan": transfection_plan.compute_plan(updated)})
+
+
+@app.get("/api/transfection/plans/<int:plan_id>/density")
+@api_route
+def api_plan_density(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    database = get_db()
+    groups = []
+    if plan.get("measured_density") is not None:
+        groups = density_adjust.sync_work(database, plan)
+    for group in groups:
+        group["description"] = density_adjust.describe(group)
+    return jsonify(
+        {
+            "ok": True,
+            "plan": plan,
+            "groups": groups,
+            "logs": database.list_density_adjustment_logs(plan_id),
+        }
+    )
+
+
+@app.post("/api/transfection/plans/<int:plan_id>/density/confirm")
+@api_route
+def api_plan_density_confirm(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    payload = _payload()
+    database = get_db()
+    try:
+        target = float(payload.get("target_density"))
+        group = _density_group(database, plan, target)
+        if group is None:
+            raise ValueError("目标密度不存在")
+        if group.get("action") not in ("dilute", "concentrate"):
+            raise ValueError("当前目标密度不需要确认操作")
+        database.add_density_adjustment_log(
+            plan_id,
+            target_density=target,
+            from_density=group.get("current_density"),
+            action=group["action"],
+            stock_volume_ml=group.get("stock_volume_ml"),
+            medium_volume_ml=group.get("medium_volume_ml"),
+            supernatant_removed_ml=group.get("supernatant_removed_ml"),
+            operator=str(payload.get("operator") or plan.get("operator") or ""),
+            note=str(payload.get("note") or ""),
+        )
+        database.upsert_density_work(
+            plan_id,
+            target_density=target,
+            current_density=float(group["current_density"]),
+            tolerance=float(group["tolerance"]),
+            status="AWAITING_RECOUNT",
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from None
+    return jsonify({"ok": True, "target_density": target})
+
+
+@app.post("/api/transfection/plans/<int:plan_id>/density/recount")
+@api_route
+def api_plan_density_recount(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    payload = _payload()
+    database = get_db()
+    try:
+        target = float(payload.get("target_density"))
+        result = float(payload.get("result_density"))
+        if result <= 0:
+            raise ValueError("复测密度必须大于 0")
+        group = _density_group(database, plan, target)
+        if group is None:
+            raise ValueError("目标密度不存在")
+        database.add_density_adjustment_log(
+            plan_id,
+            target_density=target,
+            from_density=group.get("current_density"),
+            action="recount",
+            result_density=result,
+            operator=str(payload.get("operator") or plan.get("operator") or ""),
+            note=str(payload.get("note") or ""),
+        )
+        updated = density_adjust.operation(
+            target,
+            result,
+            float(group["working_volume_ml"]),
+            float(group["tolerance"]),
+        )
+        database.upsert_density_work(
+            plan_id,
+            target_density=target,
+            current_density=result,
+            tolerance=float(group["tolerance"]),
+            status=updated["status"],
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError(str(exc)) from None
+    return jsonify({"ok": True, "target_density": target, "result_density": result})
+
+
+@app.get("/api/transfection/plans/<int:plan_id>/process")
+@api_route
+def api_plan_process(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    database = get_db()
+    return jsonify(
+        {
+            "ok": True,
+            "plan": plan,
+            "process_rows": database.list_transfection_process(plan_id),
+            "measurements": database.list_transfection_process_measurements(
+                plan_id
+            ),
+            "measurement_count": database.count_transfection_process_measurements(
+                plan_id
+            ),
+            "stages": list(transfection_process_page.PROCESS_STAGES),
+            "stage_labels": dict(
+                transfection_process_page.PROCESS_STAGE_LABELS
+            ),
+        }
+    )
+
+
+@app.post("/api/transfection/plans/<int:plan_id>/process")
+@api_route
+def api_plan_process_save(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    payload = _payload()
+    condition_id = str(payload.get("condition_id") or "").strip()
+    condition = next(
+        (
+            item
+            for item in plan.get("conditions") or []
+            if str(item.get("condition_id") or "") == condition_id
+        ),
+        None,
+    )
+    if condition is None:
+        raise ValueError("方案条件不存在")
+    form = {
+        f"{field}__{condition_id}": payload.get(field, "")
+        for field in (
+            transfection_process_page.PROCESS_NUMERIC_FIELDS
+            + transfection_process_page.PROCESS_TEXT_FIELDS
+        )
+    }
+    rows = transfection_process_page.parse_process_form(form, [condition])
+    get_db().upsert_transfection_process_rows(
+        plan_id, plan.get("group_id"), rows
+    )
+    return jsonify({"ok": True, "rows": rows})
+
+
+@app.post("/api/transfection/plans/<int:plan_id>/measurements")
+@api_route
+def api_plan_measurement_add(plan_id: int):
+    plan = _get_computed_plan(plan_id)
+    if plan is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    payload = _payload()
+    parsed = transfection_process_page.parse_measurement_form(
+        payload, plan.get("conditions") or []
+    )
+    measurement = get_db().add_transfection_process_measurement(
+        plan_id,
+        group_id=plan.get("group_id"),
+        **parsed,
+    )
+    return jsonify({"ok": True, "measurement": measurement})
+
+
+@app.delete("/api/transfection/plans/<int:plan_id>/measurements/<int:measurement_id>")
+@api_route
+def api_plan_measurement_delete(plan_id: int, measurement_id: int):
+    if _get_computed_plan(plan_id) is None:
+        return jsonify({"ok": False, "error": f"转染实验方案不存在：{plan_id}"}), 404
+    get_db().delete_transfection_process_measurement(
+        plan_id, measurement_id
+    )
+    return jsonify({"ok": True})
 
 
 @app.post("/api/transfection/plans/<int:plan_id>/run")

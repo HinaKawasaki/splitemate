@@ -93,6 +93,7 @@ else
       "$ROOT/deploy/env/web.env.example" > "$ENV_DIR/web.env"
   echo "生成 $ENV_DIR/web.env（后端 ${API_URL}，网页端口 ${WEB_PORT}）"
 fi
+
 chmod 600 "$ENV_DIR"/*.env
 
 # ---- 2. 单元文件 ----------------------------------------------------------
@@ -156,6 +157,7 @@ if [ "$START" -eq 1 ]; then
   systemctl --user --no-pager --lines=0 status splitemate@api.service splitemate@web.service || true
   echo
   echo "网页版：http://<本机局域网 IP>:$web_port/"
+  echo "API：   http://<本机局域网 IP>:$api_port/api/"
   echo "日志：  journalctl --user -u splitemate@web -f"
 else
   echo

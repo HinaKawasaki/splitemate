@@ -19,8 +19,10 @@ from __future__ import annotations
 import asyncio
 import datetime
 import os
+import re
 import sys
 import time
+import urllib.parse
 import webbrowser
 
 import flet as ft
@@ -29,10 +31,24 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import backend_discovery  # noqa: E402
 import client_settings  # noqa: E402
 import i18n  # noqa: E402
-from i18n import t  # noqa: E402
+from i18n import get_language, t  # noqa: E402
 
 i18n.init_from_env()
 from api_client import ApiError, SplitMateApi  # noqa: E402
+
+SERVER_DIR = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "server"
+)
+if SERVER_DIR not in sys.path:
+    sys.path.insert(0, SERVER_DIR)
+try:
+    from transfection_plan_page import render_sheet as render_transfection_sheet
+except Exception:  # noqa: BLE001 - 独立部署客户端时允许缺少服务端渲染器
+    render_transfection_sheet = None
+try:
+    from transfection_card import render as render_transfection_card
+except Exception:  # noqa: BLE001
+    render_transfection_card = None
 
 DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
 
@@ -417,7 +433,7 @@ class SplitMateApp:
             min_lines=1,
             max_lines=3,
             width=520,
-            hint_text="如 2.50 2.60 2.45",
+            hint_text=t("如 2.50 2.60 2.45"),
         )
         self.multi_bottle_check = ft.Checkbox(
             label=t("一次分装多瓶"), value=False, on_change=self.toggle_multi_bottle
@@ -428,12 +444,12 @@ class SplitMateApp:
             t("添加一瓶"), on_click=self.add_bottle_row, visible=False
         )
         self.density_field = ft.TextField(
-            label=t("目标密度 C2（留空则用工艺表）"), value="", width=260, hint_text="留空=按工艺表"
+            label=t("目标密度 C2（留空则用工艺表）"), value="", width=260, hint_text=t("留空=按工艺表")
         )
         self.operator_field = ft.TextField(label=t("操作人"), value="", width=150)
         self.note_field = ft.TextField(label=t("备注"), value="", width=250)
         self.mix_field = ft.TextField(
-            label=t("配比文本（留空自动生成）"), value="", width=260, hint_text="如 30.4+19.6"
+            label=t("配比文本（留空自动生成）"), value="", width=260, hint_text=t("如 30.4+19.6")
         )
         self.additive_field = ft.TextField(label=t("添加物"), value="", width=180)
         self.culture_type_field = ft.TextField(
@@ -443,10 +459,10 @@ class SplitMateApp:
         # 「密度规划」视图：细胞用途 → 目标密度。
         # 算法在服务端 server/density.py，这里只负责收参数、展示结果、填入 C2。
         self.plan_cell_line_field = ft.TextField(
-            label=t("细胞系"), value="", width=160, hint_text="如 HEK293"
+            label=t("细胞系"), value="", width=160, hint_text=t("如 HEK293")
         )
         self.plan_use_case_field = ft.TextField(
-            label=t("细胞用途"), value="扩增", width=150, hint_text="扩增 / 转染"
+            label=t("细胞用途"), value="扩增", width=150, hint_text=t("扩增 / 转染")
         )
         self.plan_low_field = ft.TextField(
             label=t("对数期密度下限（×10⁶/mL）"), value="", width=230
@@ -488,13 +504,13 @@ class SplitMateApp:
         # 「转染用量」视图：DNA/PEI 计算（server/transfection.py）。
         # 默认值来自工艺设置；计算只算不写，不生成标签。
         self.tx_vessel_field = ft.TextField(
-            label=t("容器/板型"), value="", width=170, hint_text="如 6 孔板"
+            label=t("容器/板型"), value="", width=170, hint_text=t("如 6 孔板")
         )
         self.tx_vessels_field = ft.TextField(
             label=t("孔/皿数量"), value="1", width=110
         )
         self.tx_cells_field = ft.TextField(
-            label=t("每孔细胞数（可选）"), value="", width=190, hint_text="如 1e6"
+            label=t("每孔细胞数（可选）"), value="", width=190, hint_text=t("如 1e6")
         )
         self.tx_dna_ug_field = ft.TextField(
             label=t("每孔 DNA（µg）"), value="", width=160
@@ -506,7 +522,7 @@ class SplitMateApp:
             label=t("PEI 母液（mg/mL）"), value="", width=170
         )
         self.tx_ratio_field = ft.TextField(
-            label=t("PEI:DNA 质量比"), value="", width=170, hint_text="如 2 = 1:2"
+            label=t("PEI:DNA 质量比"), value="", width=170, hint_text=t("如 2 = 1:2")
         )
         self.tx_complex_field = ft.TextField(
             label=t("每孔复合物体积（mL）"), value="", width=190
@@ -617,7 +633,7 @@ class SplitMateApp:
         self.parent_dd = ft.Dropdown(
             label=t("父批次（先选这个，会自动带出细胞系与代次）"),
             width=360,
-            options=[ft.dropdown.Option(key="", text="（无 / 首次传代）")],
+            options=[ft.dropdown.Option(key="", text=t("（无 / 首次传代）"))],
             value="",
         )
         bind_change(self.parent_dd, self.on_parent_change)
@@ -635,11 +651,11 @@ class SplitMateApp:
         self.tree_dd = ft.Dropdown(
             label=t("选择批次查看谱系"),
             width=360,
-            options=[ft.dropdown.Option(key="", text="（先刷新）")],
+            options=[ft.dropdown.Option(key="", text=t("（先刷新）"))],
             value="",
         )
         self.settings_fields = {
-            key: ft.TextField(label=label, width=180, text_size=13)
+            key: ft.TextField(label=t(label), width=180, text_size=13)
             for key, label in CONFIG_FIELDS
         }
         self.effective_date_field = ft.TextField(
@@ -676,7 +692,7 @@ class SplitMateApp:
         self.growth_plot_available = False
         self.growth_name_field = ft.TextField(label=t("实验名称"), width=220)
         self.growth_cell_line_field = ft.TextField(
-            label=t("细胞系"), value="", width=160, hint_text="如 CELL_LINE_X"
+            label=t("细胞系"), value="", width=160, hint_text=t("如 CELL_LINE_X")
         )
         self.growth_started_field = ft.TextField(
             label=t("开始时间"), value=datetime.datetime.now().isoformat(timespec="seconds"),
@@ -794,6 +810,2025 @@ class SplitMateApp:
         self._recording = False
         self._last_record = None
 
+    # ---------------- 基础计数 ----------------
+
+    def _count_controls(self):
+        self.bc_raw_field = ft.TextField(
+            label=t("原始计数（空格/逗号分隔，10⁶ cells/mL）"),
+            value="",
+            multiline=True,
+            min_lines=1,
+            max_lines=2,
+            width=360,
+            hint_text=t("如 2.45 2.50 2.40 2.48"),
+        )
+        self.bc_date_field = ft.TextField(
+            label=t("计数日期"), value=datetime.date.today().isoformat(), width=140
+        )
+        self.bc_batch_dd = ft.Dropdown(
+            label=t("来源批次（可选）"),
+            options=[ft.dropdown.Option(key="", text=t("（不绑定批次）"))],
+            width=260,
+        )
+        bind_change(self.bc_batch_dd, self._on_bc_batch_change)
+        self.bc_cell_line_field = ft.TextField(
+            label=t("细胞系（可选）"), value="", width=160
+        )
+        self.bc_sample_field = ft.TextField(
+            label=t("样品名（可选）"), value="", width=200
+        )
+        self.bc_viability_field = ft.TextField(
+            label=t("活率 %（可选）"), value="", width=130
+        )
+        self.bc_diameter_field = ft.TextField(
+            label=t("直径 µm（可选）"), value="", width=130
+        )
+        self.bc_operator_field = ft.TextField(label=t("操作人"), value="", width=140)
+        self.bc_note_field = ft.TextField(label=t("备注"), value="", width=220)
+        self.bc_create_button = make_button(
+            t("计算并保存基础计数"), on_click=self.create_basic_count
+        )
+        self.bc_refresh_button = make_button(
+            t("刷新计数列表"), on_click=self.load_basic_counts
+        )
+        self.bc_counts_dd = ft.Dropdown(
+            label=t("最近基础计数"),
+            options=[],
+            width=420,
+        )
+        bind_change(self.bc_counts_dd, self._on_bc_count_change)
+        self.bc_summary = ft.Text("", selectable=True, size=12)
+        self.bc_import_date_field = ft.TextField(
+            label=t("导入日期"), value=datetime.date.today().isoformat(), width=140
+        )
+        self.bc_target_search = ft.TextField(
+            label=t("搜索目标：模块 / 项目 / 操作"),
+            value="",
+            width=400,
+            on_change=self.filter_bc_targets,
+        )
+        self.bc_target_column = ft.Column([], spacing=4)
+        self.bc_targets = []
+        self.bc_current_count = None
+        self.bc_counts_loaded = False
+        return [
+            ft.Text(t("基础计数"), size=16, weight="bold"),
+            ft.Text(
+                t("先计数保存；再搜索目标操作。常规传代会直接带出到传代表单，"
+                  "生长实验/转染过程会直接写入测量。"),
+                size=12,
+            ),
+            ft.Row(
+                [
+                    self.bc_raw_field,
+                    self.bc_date_field,
+                    self.bc_batch_dd,
+                    self.bc_cell_line_field,
+                ],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row(
+                [
+                    self.bc_sample_field,
+                    self.bc_viability_field,
+                    self.bc_diameter_field,
+                    self.bc_operator_field,
+                    self.bc_note_field,
+                ],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row([self.bc_create_button, self.bc_refresh_button], spacing=8),
+            ft.Divider(height=8),
+            ft.Row([self.bc_counts_dd, self.bc_import_date_field], spacing=8, wrap=True),
+            self.bc_summary,
+            self.bc_target_search,
+            self.bc_target_column,
+        ]
+
+    def _on_bc_batch_change(self, _event=None) -> None:
+        batch_id = str(self.bc_batch_dd.value or "").strip()
+        batch = self.batches_by_id.get(batch_id) or {}
+        if batch.get("cell_line"):
+            self.bc_cell_line_field.value = str(batch.get("cell_line"))
+            self.page.update()
+
+    def load_basic_counts(self, _event=None) -> None:
+        try:
+            counts = self.api.list_basic_counts(100)
+        except ApiError as exc:
+            self.set_status(f"读取基础计数失败：{exc}", error=True)
+            return
+        self.bc_counts = counts
+        if not self.batches_by_id:
+            self.refresh_batches()
+        self.bc_batch_dd.options = [
+            ft.dropdown.Option(key="", text=t("（不绑定批次）"))
+        ] + [
+            ft.dropdown.Option(
+                key=batch_id,
+                text=f'{batch_id} · {batch.get("cell_line")} · P{batch.get("passage")}',
+            )
+            for batch_id, batch in self.batches_by_id.items()
+        ]
+        current_value = str(self.bc_counts_dd.value or "")
+        self.bc_counts_dd.options = [
+            ft.dropdown.Option(
+                key=str(count["count_id"]),
+                text=(
+                    f'#{count["count_id"]} · '
+                    f'{count.get("sample_name") or count.get("batch_id") or "-"} · '
+                    f'{count.get("avg_density"):.3g} ×10⁶/mL'
+                ),
+            )
+            for count in counts
+        ]
+        keys = [str(count["count_id"]) for count in counts]
+        self.bc_counts_dd.value = current_value if current_value in keys else ""
+        self.bc_counts_loaded = True
+        self.page.update()
+
+    def _on_bc_count_change(self, _event=None) -> None:
+        value = str(self.bc_counts_dd.value or "").strip()
+        if value:
+            self.load_basic_count(int(value))
+
+    def load_basic_count(self, count_id: int) -> None:
+        try:
+            data = self.api.get_basic_count_targets(count_id)
+        except ApiError as exc:
+            self.set_status(f"读取基础计数失败：{exc}", error=True)
+            return
+        self.bc_current_count = data.get("count") or {}
+        self.bc_targets = data.get("targets") or []
+        count = self.bc_current_count
+        self.bc_summary.value = (
+            f'#{count.get("count_id")} · {count.get("sample_name") or "-"} · '
+            f'{count.get("avg_density"):.3g} ×10⁶/mL · '
+            f'{count.get("verdict") or "-"} · {count.get("measured_at") or "-"}'
+        )
+        if count.get("measured_at"):
+            self.bc_import_date_field.value = str(count.get("measured_at"))
+        self._render_bc_targets()
+        self.page.update()
+
+    def filter_bc_targets(self, _event=None) -> None:
+        self._render_bc_targets()
+        self.page.update()
+
+    def _render_bc_targets(self) -> None:
+        query = str(self.bc_target_search.value or "").strip().lower()
+        controls = []
+        for target in self.bc_targets or []:
+            path = self._target_path_label(str(target.get("path") or ""))
+            if query and query not in path.lower():
+                continue
+            kind = target.get("kind")
+            if kind == "passage":
+                button = make_button(
+                    t("带入传代表单"),
+                    on_click=lambda e, c=self.bc_current_count: self._apply_basic_count_to_passage(c),
+                )
+                action = button
+            elif kind == "growth":
+                action = make_button(
+                    t("导入生长测量"),
+                    on_click=lambda e, item=target: self.import_bc_growth(item),
+                )
+            else:
+                action = make_button(
+                    t("导入过程测量"),
+                    on_click=lambda e, item=target: self.import_bc_process(item),
+                )
+            controls.append(
+                ft.Column(
+                    [ft.Text(path, size=12, selectable=True), action],
+                    spacing=4,
+                )
+            )
+            controls.append(ft.Divider(height=4))
+        if not controls:
+            controls.append(ft.Text(t("没有匹配的操作"), size=12))
+        self.bc_target_column.controls = controls
+
+    @staticmethod
+    def _target_path_label(path: str) -> str:
+        """把服务端目标路径的固定中文前缀翻成英文，保留用户数据。"""
+        if get_language() != "en":
+            return path
+        labels = {
+            "细胞操作": "Cell operations",
+            "常规传代": "Passage",
+            "本次传代": "This passage",
+            "生长实验": "Growth experiment",
+            "转染项目": "Transfection project",
+            "收获": "Harvest",
+        }
+        parts = []
+        for part in path.split(" / "):
+            part = labels.get(part.strip(), part)
+            part = re.sub(r"^第(\d+)组$", r"Group \1", part)
+            parts.append(part)
+        return " / ".join(parts)
+
+    def create_basic_count(self, _event=None) -> None:
+        try:
+            counts = SplitMateApi.parse_counts(self.bc_raw_field.value)
+        except ValueError as exc:
+            self.set_status(f"计数有误：{exc}", error=True)
+            return
+        try:
+            data = self.api.create_basic_count(
+                raw_counts=counts,
+                measured_at=(self.bc_date_field.value or "").strip(),
+                batch_id=(self.bc_batch_dd.value or "").strip(),
+                cell_line=(self.bc_cell_line_field.value or "").strip(),
+                sample_name=(self.bc_sample_field.value or "").strip(),
+                viability=(self.bc_viability_field.value or "").strip() or None,
+                diameter=(self.bc_diameter_field.value or "").strip() or None,
+                operator=(self.bc_operator_field.value or "").strip(),
+                note=(self.bc_note_field.value or "").strip(),
+            )
+        except ApiError as exc:
+            self.set_status(f"保存基础计数失败：{exc}", error=True)
+            return
+        count = data.get("count") or {}
+        self.load_basic_counts()
+        self.bc_counts_dd.value = str(count.get("count_id") or "")
+        self.load_basic_count(int(count.get("count_id")))
+        self.bc_raw_field.value = ""
+        self.set_status(
+            f'{t("基础计数 #")}{count.get("count_id")}{t(" 已保存")}'
+        )
+        self.page.update()
+
+    def import_bc_growth(self, target: dict) -> None:
+        count = self.bc_current_count or {}
+        if not count.get("count_id"):
+            self.set_status("请先选择基础计数", error=True)
+            return
+        try:
+            self.api.import_basic_count_growth(
+                int(count["count_id"]),
+                experiment_id=int(target["experiment_id"]),
+                arm_id=int(target["arm_id"]),
+                measured_at=(self.bc_import_date_field.value or "").strip(),
+            )
+        except (ApiError, KeyError, TypeError, ValueError) as exc:
+            self.set_status(f"导入生长测量失败：{exc}", error=True)
+            return
+        self.set_status("已导入生长实验测量")
+
+    def import_bc_process(self, target: dict) -> None:
+        count = self.bc_current_count or {}
+        if not count.get("count_id"):
+            self.set_status("请先选择基础计数", error=True)
+            return
+        try:
+            self.api.import_basic_count_process(
+                int(count["count_id"]),
+                plan_id=int(target["plan_id"]),
+                condition_id=str(target["condition_id"]),
+                stage=str(target["stage"]),
+                measured_at=(self.bc_import_date_field.value or "").strip(),
+            )
+        except (ApiError, KeyError, TypeError, ValueError) as exc:
+            self.set_status(f"导入过程测量失败：{exc}", error=True)
+            return
+        self.set_status("已导入转染过程测量")
+
+    def _apply_basic_count_to_passage(self, count: dict) -> None:
+        if not count:
+            return
+        raw_counts = count.get("raw_counts") or []
+        if not raw_counts:
+            return
+        self.counts_field.value = " ".join(
+            f"{float(value):g}" for value in raw_counts
+        )
+        batch_id = str(count.get("batch_id") or "").strip()
+        if batch_id and batch_id in getattr(self, "batches_by_id", {}):
+            self.parent_dd.value = batch_id
+            self.on_parent_change()
+        self.date_field.value = str(
+            count.get("measured_at") or self.date_field.value or ""
+        )
+        if not str(self.operator_field.value or "").strip() and count.get("operator"):
+            self.operator_field.value = str(count.get("operator"))
+        if not str(self.note_field.value or "").strip():
+            self.note_field.value = (
+                f'{t("基础计数 #")}{count.get("count_id")}'
+            )
+        self.switch_view("passage")
+        self.set_status(
+            f'{t("已从基础计数 #")}{count.get("count_id")}{t(" 带出计数值")}'
+        )
+
+    # ---------------- 项目列表 / 详情 ----------------
+
+    def _project_controls(self):
+        self.project_list_column = ft.Column([], spacing=6)
+        self.project_detail_column = ft.Column([], spacing=6)
+        self.project_refresh_button = make_button(
+            t("刷新项目列表"), on_click=self.load_projects
+        )
+        self.project_new_button = make_button(
+            t("新建项目"),
+            on_click=self.open_project_new_form,
+        )
+        self.project_list_view = ft.Column(
+            [
+                ft.Text(t("项目"), size=16, weight="bold"),
+                ft.Text(
+                    t("项目列表、新建/编辑、详情、方案/过程/密度均在 Flet 中；"
+                      "CSV 设计可粘贴或选择文件。"),
+                    size=12,
+                ),
+                ft.Row(
+                    [self.project_refresh_button, self.project_new_button],
+                    spacing=8,
+                    wrap=True,
+                ),
+                self.project_list_column,
+            ],
+            spacing=6,
+        )
+        self.project_detail_view = ft.Column(
+            [self.project_detail_column], spacing=6
+        )
+        self.project_detail_view.visible = False
+        self.project_form_view = ft.Column(
+            self._project_form_controls(), spacing=6
+        )
+        self.project_form_view.visible = False
+        self.project_current = None
+        self.projects_loaded = False
+        return [
+            self.project_list_view,
+            self.project_detail_view,
+            self.project_form_view,
+        ]
+
+    def load_projects(self, _event=None) -> None:
+        try:
+            projects = self.api.list_projects(200)
+        except ApiError as exc:
+            self.set_status(f"读取项目失败：{exc}", error=True)
+            return
+        self.projects = projects
+        controls = []
+        for project in projects:
+            project_id = int(project["project_id"])
+            executed = int(project.get("executed_plan_count") or 0)
+            buttons = [
+                make_button(
+                    t("查看"),
+                    on_click=lambda e, pid=project_id: self.show_project_detail(pid),
+                )
+            ]
+            if not executed:
+                buttons.append(
+                    make_button(
+                        t("编辑"),
+                        on_click=lambda e, pid=project_id: self.open_project_edit_form(
+                            pid
+                        ),
+                    )
+                )
+            controls.append(
+                ft.Column(
+                    [
+                        ft.Text(
+                            f'#{project_id} · {project.get("name")}',
+                            weight="bold",
+                        ),
+                        ft.Text(
+                            f'{t("细胞系 ")}{project.get("cell_line")} · '
+                            f'{int(project.get("group_count") or 0)}{t(" 组")} · '
+                            f'{int(project.get("plan_count") or 0)}{t(" 方案")} · '
+                            f'{t("已执行") if executed else t("未执行")}',
+                            size=12,
+                        ),
+                        ft.Row(buttons, spacing=6, wrap=True),
+                    ],
+                    spacing=3,
+                )
+            )
+            controls.append(ft.Divider(height=4))
+        if not controls:
+            controls.append(ft.Text(t("还没有项目"), size=12))
+        self.project_list_column.controls = controls
+        self.project_list_view.visible = True
+        self.project_detail_view.visible = False
+        self.project_form_view.visible = False
+        self.projects_loaded = True
+        self.page.update()
+
+    def show_project_list(self, _event=None) -> None:
+        self.load_projects()
+
+    def open_project_detail(self, project_id: int) -> None:
+        self.switch_view("projects")
+        self.show_project_detail(project_id)
+
+    def show_project_detail(self, project_id: int) -> None:
+        try:
+            data = self.api.get_project(project_id)
+        except ApiError as exc:
+            self.set_status(f"读取项目失败：{exc}", error=True)
+            return
+        self.project_current = data
+        self._render_project_detail(data)
+        self.project_list_view.visible = False
+        self.project_detail_view.visible = True
+        self.project_form_view.visible = False
+        self.page.update()
+
+    def _render_project_detail(self, data: dict) -> None:
+        project = data.get("project") or {}
+        project_id = int(project.get("project_id") or 0)
+        groups = data.get("groups") or []
+        plans = data.get("plans") or []
+        design_rows = data.get("design_rows") or []
+        controls = [
+            ft.Text(
+                f'{t("项目 #")}{project_id} · {project.get("name")}',
+                size=18,
+                weight="bold",
+            ),
+            ft.Row(
+                [
+                    make_button(
+                        t("返回项目列表"), on_click=self.show_project_list
+                    ),
+                    make_button(
+                        t("转染方案"),
+                        on_click=lambda e: self.switch_view("plans"),
+                    ),
+                ],
+                spacing=6,
+                wrap=True,
+            ),
+            ft.Text(
+                f'{t("细胞系：")}{project.get("cell_line") or "-"} · '
+                f'{t("操作人：")}{project.get("operator") or "-"}',
+                size=12,
+            ),
+            ft.Text(
+                f'{t("容器：")}{project.get("vessel_label") or "-"} · '
+                f'{t("每管悬液 ")}{project.get("seeded_volume_ml")} mL · '
+                f'{t("密度容差")} ±{project.get("density_tolerance")} ×10⁶ cells/mL',
+                size=12,
+            ),
+            ft.Text(t("质粒组分（1..N）"), weight="bold"),
+        ]
+        for item in project.get("plasmids") or []:
+            controls.append(
+                ft.Text(
+                    f'  {item.get("name")} · {item.get("target") or "-"} · '
+                    f'{item.get("dna_stock_ug_per_ul")} µg/µL · '
+                    f'{t("质量比 ")}{item.get("mass_ratio")}',
+                    size=12,
+                )
+            )
+        if data.get("editable"):
+            controls.append(
+                ft.Row(
+                    [
+                        make_button(
+                            t("编辑项目"),
+                            on_click=lambda e: self.open_project_edit_form(
+                                project_id
+                            ),
+                        )
+                    ]
+                )
+            )
+        controls.append(
+            ft.Text(
+                f'{t("宽表设计 ")}{len(design_rows)}'
+                f'{t(" 个条件 · 备注：")}{project.get("note") or "-"}',
+                size=12,
+            )
+        )
+        plans_by_group: dict[int, list] = {}
+        for plan in plans:
+            if plan.get("group_id") is not None:
+                plans_by_group.setdefault(int(plan["group_id"]), []).append(plan)
+        controls.append(ft.Divider(height=6))
+        for group in groups:
+            group_id = int(group["group_id"])
+            group_plans = plans_by_group.get(group_id, [])
+            group_controls = [
+                ft.Text(
+                    f'{t("第")}{int(group.get("group_no") or 0)}{t("组")} · '
+                    f'{group.get("status") or "-"} · '
+                    f'{group.get("planned_date") or "-"}',
+                    weight="bold",
+                ),
+                ft.Text(
+                    f'{t("批次 ")}{len(group.get("batch_ids") or [])}'
+                    f'{t(" 个")}{t(" · 代次 ")}{group.get("cell_passage") or "-"}'
+                    f'{t(" · 培养基 ")}{group.get("media_lot") or "-"}'
+                    f'{t(" · 摇床 ")}{group.get("shaker") or "-"}',
+                    size=12,
+                ),
+            ]
+            if group_plans:
+                for plan in group_plans:
+                    plan_id = int(plan["plan_id"])
+                    group_controls.append(
+                        ft.Row(
+                            [
+                                ft.Text(
+                                    f'{t("方案 #")}{plan_id} · '
+                                    f'{plan.get("condition_count")}'
+                                    f'{t(" 条件 · ")}'
+                                    f'{t("已执行") if plan.get("run_id") else t("待执行")}',
+                                    size=12,
+                                ),
+                                make_button(
+                                    t("打开方案"),
+                                    on_click=lambda e, pid=plan_id: self.show_plan_detail(
+                                        pid
+                                    ),
+                                ),
+                            ],
+                            spacing=6,
+                            wrap=True,
+                        )
+                    )
+            else:
+                group_controls.append(
+                    make_button(
+                        t("生成该组方案"),
+                        on_click=lambda e, gid=group_id: self.generate_project_plan(
+                            project_id, gid
+                        ),
+                    )
+                )
+            controls.append(ft.Column(group_controls, spacing=3))
+            controls.append(ft.Divider(height=4))
+        self.project_detail_column.controls = controls
+
+    def generate_project_plan(self, project_id: int, group_id: int) -> None:
+        try:
+            data = self.api.create_project_group_plan(project_id, group_id)
+        except ApiError as exc:
+            self.set_status(f"生成方案失败：{exc}", error=True)
+            return
+        self.set_status(f'已生成方案 #{data.get("plan_id")}')
+        self.show_project_detail(project_id)
+
+    def _project_form_controls(self):
+        self.pf_title = ft.Text(t("新建项目"), size=16, weight="bold")
+        self.pf_name = ft.TextField(label=t("项目名称"), width=260)
+        self.pf_cell_line = ft.TextField(label=t("细胞系"), width=160)
+        self.pf_operator = ft.TextField(label=t("操作人"), width=140)
+        self.pf_note = ft.TextField(label=t("项目备注"), width=420)
+        self.pf_vessel_type = ft.Dropdown(
+            label=t("容器类型"),
+            width=160,
+            value="plate",
+            options=[
+                ft.dropdown.Option(key="plate", text=t("孔板")),
+                ft.dropdown.Option(key="tube", text=t("生物反应管")),
+            ],
+        )
+        self.pf_vessel_label = ft.TextField(label=t("容器名称"), width=160)
+        self.pf_seeded = ft.TextField(label=t("每管悬液 mL"), width=130)
+        self.pf_medium = ft.TextField(label=t("每管宿主培养基 mL"), width=170)
+        self.pf_vessels = ft.TextField(label=t("每条件管数"), width=120)
+        self.pf_complex = ft.TextField(label=t("复合物体积 mL"), width=150)
+        self.pf_mode = ft.Dropdown(
+            label=t("复合物体积口径"),
+            width=260,
+            value="final",
+            options=[
+                ft.dropdown.Option(
+                    key="per_tube_final", text=t("每管最终体积（含母液）")
+                ),
+                ft.dropdown.Option(key="final", text=t("最终总体积")),
+                ft.dropdown.Option(key="per_tube", text=t("每管各加的稀释液")),
+            ],
+        )
+        self.pf_pei = ft.TextField(label=t("PEI 母液 mg/mL"), width=150)
+        self.pf_feed = ft.TextField(label=t("补料比例（总体积）"), width=160)
+        self.pf_harvest = ft.TextField(label=t("收获天数"), width=120)
+        self.pf_tolerance = ft.TextField(
+            label=t("密度容差 ×10⁶ cells/mL"), width=200
+        )
+        self.pf_fixed_sop = ft.TextField(
+            label=t("固定 SOP（写入方案备注）"), multiline=True, min_lines=2, width=620
+        )
+        self.pf_design_file_button = make_button(
+            t("选择设计 CSV 文件"),
+            on_click=lambda e: self.pick_csv_file("project_design"),
+        )
+        self.pf_plasmid_column = ft.Column([], spacing=4)
+        self.pf_plasmid_rows = []
+        self.pf_add_plasmid_button = make_button(
+            t("添加质粒"), on_click=self.add_pf_plasmid
+        )
+        self.pf_design_csv = ft.TextField(
+            label=t("实验设计宽表 CSV（可粘贴或选择文件）"),
+            multiline=True,
+            min_lines=4,
+            max_lines=8,
+            width=720,
+            hint_text="节点编号, 细胞密度, DNA用量, mDNA:mPEI",
+        )
+        self.pf_groups = []
+        group_columns = []
+        for group_no in (1, 2, 3):
+            date = ft.TextField(label=t("计划日期"), width=140)
+            prefix = ft.TextField(label=t("批次前缀"), width=200)
+            count = ft.TextField(label=t("批次号数量"), width=110)
+            passage = ft.TextField(label=t("细胞代次（可选）"), width=150)
+            media = ft.TextField(label=t("培养基批号"), width=170)
+            shaker = ft.TextField(label=t("摇床"), width=150)
+            status = ft.Dropdown(
+                label=t("状态"),
+                width=150,
+                value="ACTIVE" if group_no == 1 else "PLANNED",
+                options=[
+                    ft.dropdown.Option(key="ACTIVE", text="ACTIVE"),
+                    ft.dropdown.Option(key="PLANNED", text="PLANNED"),
+                    ft.dropdown.Option(key="COMPLETED", text="COMPLETED"),
+                ],
+            )
+            self.pf_groups.append(
+                {
+                    "date": date,
+                    "prefix": prefix,
+                    "count": count,
+                    "passage": passage,
+                    "media": media,
+                    "shaker": shaker,
+                    "status": status,
+                }
+            )
+            group_columns.append(
+                ft.Column(
+                    [
+                        ft.Text(t(f"第 {group_no} 组"), weight="bold"),
+                        ft.Row(
+                            [date, prefix, count, passage, media, shaker, status],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                    ],
+                    spacing=4,
+                )
+            )
+        self.pf_save_button = make_button(
+            t("保存项目"), on_click=self.save_project_form
+        )
+        self.pf_cancel_button = make_button(
+            t("取消"), on_click=self.show_project_list
+        )
+        return [
+            self.pf_title,
+            ft.Text(
+                t("项目级 1..N 质粒列表；质量比自动归一，宽表总 DNA 按比例拆分。"),
+                size=12,
+            ),
+            ft.Row(
+                [self.pf_name, self.pf_cell_line, self.pf_operator],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row([self.pf_note], spacing=8, wrap=True),
+            ft.Row(
+                [
+                    self.pf_vessel_type,
+                    self.pf_vessel_label,
+                    self.pf_seeded,
+                    self.pf_medium,
+                    self.pf_vessels,
+                ],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row(
+                [self.pf_complex, self.pf_mode, self.pf_pei],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row(
+                [self.pf_feed, self.pf_harvest, self.pf_tolerance],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Divider(height=8),
+            ft.Text(t("质粒组分（1..N）"), weight="bold"),
+            self.pf_plasmid_column,
+            self.pf_add_plasmid_button,
+            ft.Text(t("固定 SOP"), weight="bold"),
+            self.pf_fixed_sop,
+            ft.Text(t("实验设计（宽表 CSV）"), weight="bold"),
+            self.pf_design_csv,
+            self.pf_design_file_button,
+            ft.Text(t("1–3 个实验组"), weight="bold"),
+            *group_columns,
+            ft.Row(
+                [self.pf_save_button, self.pf_cancel_button],
+                spacing=8,
+                wrap=True,
+            ),
+        ]
+
+    def add_pf_plasmid(
+        self,
+        _event=None,
+        *,
+        name: str = "",
+        target: str = "",
+        stock="1.0",
+        ratio="1",
+    ) -> None:
+        name_field = ft.TextField(label=t("质粒名称"), width=180, value=str(name or ""))
+        target_field = ft.TextField(label=t("目的基因"), width=180, value=str(target or ""))
+        stock_field = ft.TextField(
+            label=t("母液 µg/µL"), width=130, value=str(stock or "1.0")
+        )
+        ratio_field = ft.TextField(
+            label=t("质量比"), width=110, value=str(ratio or "1")
+        )
+        row_controls = ft.Row(
+            [name_field, target_field, stock_field, ratio_field],
+            spacing=4,
+            wrap=True,
+        )
+        row = {
+            "controls": row_controls,
+            "name": name_field,
+            "target": target_field,
+            "stock": stock_field,
+            "ratio": ratio_field,
+        }
+        remove_button = make_button(
+            t("移除"), on_click=lambda e, item=row: self.remove_pf_plasmid(item)
+        )
+        row_controls.controls.append(remove_button)
+        self.pf_plasmid_rows.append(row)
+        self.pf_plasmid_column.controls = [
+            item["controls"] for item in self.pf_plasmid_rows
+        ]
+        if self.page is not None:
+            self.page.update()
+
+    def remove_pf_plasmid(self, row: dict) -> None:
+        self.pf_plasmid_rows = [
+            item for item in self.pf_plasmid_rows if item is not row
+        ]
+        self.pf_plasmid_column.controls = [
+            item["controls"] for item in self.pf_plasmid_rows
+        ]
+        self.page.update()
+
+    @staticmethod
+    def _form_value(form: dict, key: str) -> str:
+        value = form.get(key)
+        return "" if value is None else str(value)
+
+    def _fill_project_form(self, form: dict) -> None:
+        for control, key in (
+            (self.pf_name, "name"),
+            (self.pf_cell_line, "cell_line"),
+            (self.pf_operator, "operator"),
+            (self.pf_note, "note"),
+            (self.pf_vessel_label, "vessel_label"),
+            (self.pf_seeded, "seeded_volume_ml"),
+            (self.pf_medium, "medium_volume_ml"),
+            (self.pf_vessels, "vessels_per_condition"),
+            (self.pf_complex, "complex_volume_ml"),
+            (self.pf_pei, "pei_stock_mg_per_ml"),
+            (self.pf_feed, "feed_ratio"),
+            (self.pf_harvest, "harvest_days"),
+            (self.pf_tolerance, "density_tolerance"),
+            (self.pf_fixed_sop, "fixed_sop"),
+            (self.pf_design_csv, "design_csv"),
+        ):
+            control.value = self._form_value(form, key)
+        self.pf_vessel_type.value = str(form.get("vessel_type") or "plate")
+        self.pf_mode.value = str(form.get("complex_volume_mode") or "final")
+        self.pf_plasmid_rows = []
+        self.pf_plasmid_column.controls = []
+        plasmids = form.get("plasmids") or []
+        if not plasmids:
+            for prefix in ("a", "b"):
+                name = str(form.get(f"plasmid_{prefix}_name") or "").strip()
+                if not name:
+                    continue
+                plasmids.append(
+                    {
+                        "name": name,
+                        "target": form.get(f"plasmid_{prefix}_target") or "",
+                        "dna_stock_ug_per_ul": form.get(
+                            f"dna_stock_{prefix}_ug_per_ul"
+                        )
+                        or "1.0",
+                        "mass_ratio": form.get(f"dna_mass_ratio_{prefix}") or "1",
+                    }
+                )
+        for item in plasmids:
+            self.add_pf_plasmid(
+                name=item.get("name") or "",
+                target=item.get("target") or "",
+                stock=item.get("dna_stock_ug_per_ul") or "1.0",
+                ratio=item.get("mass_ratio") or "1",
+            )
+        for index, group in enumerate(self.pf_groups, start=1):
+            group["date"].value = self._form_value(form, f"group_{index}_date")
+            group["prefix"].value = self._form_value(form, f"group_{index}_prefix")
+            group["count"].value = self._form_value(form, f"group_{index}_count")
+            group["passage"].value = self._form_value(form, f"group_{index}_passage")
+            group["media"].value = self._form_value(form, f"group_{index}_media_lot")
+            group["shaker"].value = self._form_value(form, f"group_{index}_shaker")
+            group["status"].value = (
+                self._form_value(form, f"group_{index}_status")
+                or ("ACTIVE" if index == 1 else "PLANNED")
+            )
+
+    def open_project_new_form(self, _event=None) -> None:
+        try:
+            form = self.api.get_project_form_defaults()
+        except ApiError as exc:
+            self.set_status(f"读取项目表单默认值失败：{exc}", error=True)
+            return
+        self.pf_project_id = None
+        self.pf_title.value = t("新建项目")
+        self._fill_project_form(form)
+        self.project_list_view.visible = False
+        self.project_detail_view.visible = False
+        self.project_form_view.visible = True
+        self.page.update()
+
+    def open_project_edit_form(self, project_id: int) -> None:
+        try:
+            form = self.api.get_project_edit_form(project_id)
+        except ApiError as exc:
+            self.set_status(f"读取项目编辑表单失败：{exc}", error=True)
+            return
+        self.pf_project_id = int(project_id)
+        self.pf_title.value = t(f"编辑项目 #{project_id}")
+        self._fill_project_form(form)
+        self.project_list_view.visible = False
+        self.project_detail_view.visible = False
+        self.project_form_view.visible = True
+        self.page.update()
+
+    def save_project_form(self, _event=None) -> None:
+        payload = {
+            "name": self.pf_name.value or "",
+            "cell_line": self.pf_cell_line.value or "",
+            "operator": self.pf_operator.value or "",
+            "note": self.pf_note.value or "",
+            "vessel_type": self.pf_vessel_type.value or "plate",
+            "vessel_label": self.pf_vessel_label.value or "",
+            "seeded_volume_ml": self.pf_seeded.value or "",
+            "medium_volume_ml": self.pf_medium.value or "",
+            "vessels_per_condition": self.pf_vessels.value or "",
+            "complex_volume_ml": self.pf_complex.value or "",
+            "complex_volume_mode": self.pf_mode.value or "final",
+            "pei_stock_mg_per_ml": self.pf_pei.value or "",
+            "feed_ratio": self.pf_feed.value or "",
+            "harvest_days": self.pf_harvest.value or "",
+            "density_tolerance": self.pf_tolerance.value or "0.1",
+            "fixed_sop": self.pf_fixed_sop.value or "",
+            "design_csv": self.pf_design_csv.value or "",
+            "plasmids": [
+                {
+                    "name": row["name"].value or "",
+                    "target": row["target"].value or "",
+                    "dna_stock_ug_per_ul": row["stock"].value or "1.0",
+                    "mass_ratio": row["ratio"].value or "1",
+                }
+                for row in self.pf_plasmid_rows
+            ],
+        }
+        for index, group in enumerate(self.pf_groups, start=1):
+            payload[f"group_{index}_date"] = group["date"].value or ""
+            payload[f"group_{index}_prefix"] = group["prefix"].value or ""
+            payload[f"group_{index}_count"] = group["count"].value or ""
+            payload[f"group_{index}_passage"] = group["passage"].value or ""
+            payload[f"group_{index}_media_lot"] = group["media"].value or ""
+            payload[f"group_{index}_shaker"] = group["shaker"].value or ""
+            payload[f"group_{index}_status"] = group["status"].value or "PLANNED"
+        try:
+            if self.pf_project_id is None:
+                data = self.api.create_project(payload)
+            else:
+                data = self.api.update_project(self.pf_project_id, payload)
+        except ApiError as exc:
+            self.set_status(f"保存项目失败：{exc}", error=True)
+            return
+        project_id = int(data.get("project_id") or self.pf_project_id or 0)
+        self.set_status(
+            f'{t("项目 #")}{project_id}{t(" 已保存")}'
+        )
+        self.show_project_detail(project_id)
+
+    # ---------------- 转染方案列表 ----------------
+
+    def _plan_list_controls(self):
+        self.plan_list_column = ft.Column([], spacing=6)
+        self.plan_refresh_button = make_button(
+            t("刷新方案列表"), on_click=self.load_transfection_plans
+        )
+        self.plan_import_button = make_button(
+            t("新建/导入方案"),
+            on_click=self.show_plan_new_form,
+        )
+        return [
+            ft.Text(t("转染实验方案"), size=16, weight="bold"),
+            ft.Text(
+                t("方案列表、新建导入、计数/密度、过程与操作表均在 Flet 中。"),
+                size=12,
+            ),
+            ft.Row(
+                [self.plan_refresh_button, self.plan_import_button],
+                spacing=8,
+                wrap=True,
+            ),
+            self.plan_list_column,
+        ]
+
+    def load_transfection_plans(self, _event=None) -> None:
+        try:
+            plans = self.api.list_transfection_plans(200)
+        except ApiError as exc:
+            self.set_status(f"读取转染方案失败：{exc}", error=True)
+            return
+        self.plans = plans
+        controls = []
+        for plan in plans:
+            plan_id = int(plan["plan_id"])
+            measured = plan.get("measured_density")
+            density_text = (
+                f"{float(measured):g} ×10⁶/mL"
+                if measured is not None
+                else t("待计数")
+            )
+            controls.append(
+                ft.Column(
+                    [
+                        ft.Text(
+                            f'#{plan_id} · {plan.get("name")}',
+                            weight="bold",
+                        ),
+                        ft.Text(
+                            f'{plan.get("planned_at")} · '
+                            f'{plan.get("cell_line")} · '
+                            f'{int(plan.get("condition_count") or 0)}{t(" 条件 · ")}'
+                            f'{int(plan.get("plasmid_count") or 0)}{t(" 质粒行 · ")}'
+                            f'{density_text} · '
+                            f'{t("已记录") if plan.get("run_id") else t("待执行")}',
+                            size=12,
+                        ),
+                        ft.Row(
+                            [
+                                make_button(
+                                    t("打开方案"),
+                                    on_click=lambda e, pid=plan_id: self.show_plan_detail(
+                                        pid
+                                    ),
+                                )
+                            ],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                    ],
+                    spacing=3,
+                )
+            )
+            controls.append(ft.Divider(height=4))
+        if not controls:
+            controls.append(ft.Text(t("还没有转染实验方案"), size=12))
+        self.plan_list_column.controls = controls
+        self.page.update()
+
+    def _plan_new_controls(self):
+        self.pn_name = ft.TextField(label=t("方案名称（可留空）"), width=280)
+        self.pn_date = ft.TextField(
+            label=t("实验日期"), value=datetime.date.today().isoformat(), width=140
+        )
+        self.pn_cell_line = ft.TextField(label=t("细胞系（必填）"), width=180)
+        self.pn_operator = ft.TextField(label=t("操作人"), width=140)
+        self.pn_measured = ft.TextField(label=t("实测密度（可后填）"), width=170)
+        self.pn_measured_at = ft.TextField(label=t("计数时间（可选）"), width=200)
+        self.pn_stock = ft.TextField(label=t("可用悬液 mL（可选）"), width=170)
+        self.pn_note = ft.TextField(label=t("方案备注"), width=420)
+        self.pn_pei_stock = ft.TextField(label=t("PEI 母液 mg/mL"), width=160)
+        self.pn_pei_ratio = ft.TextField(label=t("PEI:DNA 质量比"), width=150)
+        self.pn_mode = ft.Dropdown(
+            label=t("复合物体积口径"),
+            width=240,
+            value="final",
+            options=[
+                ft.dropdown.Option(
+                    key="per_tube_final", text=t("每管最终体积（含母液）")
+                ),
+                ft.dropdown.Option(key="final", text=t("最终总体积")),
+                ft.dropdown.Option(key="per_tube", text=t("每管各加的稀释液")),
+            ],
+        )
+        self.pn_diluent = ft.TextField(label=t("DNA 稀释液占比 %"), width=160)
+        self.pn_overage = ft.TextField(label=t("过量 %"), width=130)
+        self.pn_min_pipette = ft.TextField(label=t("最小移液 µL"), width=140)
+        self.pn_csv_text = ft.TextField(
+            label=t("长表 CSV（一行一个条件-质粒组合）"),
+            multiline=True,
+            min_lines=5,
+            max_lines=10,
+            width=760,
+            hint_text="condition_id, target_density_x1e6_per_ml, ...",
+        )
+        self.pn_save_button = make_button(
+            t("导入 CSV 并创建方案"), on_click=self.create_plan_form
+        )
+        self.pn_cancel_button = make_button(
+            t("取消"), on_click=lambda e: self.switch_view("plans")
+        )
+        return [
+            ft.Text(t("新建转染方案"), size=18, weight="bold"),
+            ft.Text(
+                t("长表：一行一个条件-质粒组合；同一 condition_id 的多行表示共转染。"),
+                size=12,
+            ),
+            ft.Row(
+                [self.pn_name, self.pn_date, self.pn_cell_line, self.pn_operator],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row(
+                [self.pn_measured, self.pn_measured_at, self.pn_stock],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row([self.pn_note], spacing=8, wrap=True),
+            ft.Text(t("方案级默认参数（CSV 中可逐条件覆盖）"), weight="bold"),
+            ft.Row(
+                [self.pn_pei_stock, self.pn_pei_ratio, self.pn_mode],
+                spacing=8,
+                wrap=True,
+            ),
+            ft.Row(
+                [self.pn_diluent, self.pn_overage, self.pn_min_pipette],
+                spacing=8,
+                wrap=True,
+            ),
+            self.pn_csv_text,
+            ft.Row(
+                [
+                    make_button(
+                        t("选择条件 CSV 文件"),
+                        on_click=lambda e: self.pick_csv_file("plan_new_csv"),
+                    ),
+                    self.pn_save_button,
+                    self.pn_cancel_button,
+                ],
+                spacing=8,
+                wrap=True,
+            ),
+        ]
+
+    def show_plan_new_form(self, _event=None) -> None:
+        try:
+            data = self.api.transfection_defaults()
+        except ApiError as exc:
+            self.set_status(f"读取方案默认值失败：{exc}", error=True)
+            return
+        defaults = data.get("defaults") or {}
+        self.pn_name.value = ""
+        self.pn_date.value = datetime.date.today().isoformat()
+        self.pn_cell_line.value = ""
+        self.pn_operator.value = ""
+        self.pn_measured.value = ""
+        self.pn_measured_at.value = ""
+        self.pn_stock.value = ""
+        self.pn_note.value = ""
+        self.pn_pei_stock.value = str(
+            defaults.get("pei_stock_mg_per_ml", "1.0")
+        )
+        self.pn_pei_ratio.value = str(
+            defaults.get("pei_dna_mass_ratio", "2.0")
+        )
+        self.pn_mode.value = str(
+            defaults.get("complex_volume_mode", "final")
+        )
+        self.pn_diluent.value = str(
+            defaults.get("dna_diluent_share_percent", "50")
+        )
+        self.pn_overage.value = str(defaults.get("overage_percent", "0"))
+        self.pn_min_pipette.value = str(
+            defaults.get("min_pipette_volume_ul", "1.0")
+        )
+        self.pn_csv_text.value = ""
+        self.switch_view("plannew")
+
+    def create_plan_form(self, _event=None) -> None:
+        payload = {}
+        for key, field in (
+            ("name", self.pn_name),
+            ("planned_at", self.pn_date),
+            ("cell_line", self.pn_cell_line),
+            ("operator", self.pn_operator),
+            ("note", self.pn_note),
+            ("measured_density", self.pn_measured),
+            ("measured_at", self.pn_measured_at),
+            ("stock_volume_ml", self.pn_stock),
+            ("pei_stock_mg_per_ml", self.pn_pei_stock),
+            ("pei_dna_mass_ratio", self.pn_pei_ratio),
+            ("complex_volume_mode", self.pn_mode.value or "final"),
+            ("dna_diluent_share_percent", self.pn_diluent),
+            ("overage_percent", self.pn_overage),
+            ("min_pipette_volume_ul", self.pn_min_pipette),
+        ):
+            value = (
+                field.value
+                if isinstance(field, ft.TextField)
+                else field
+            )
+            value = str(value or "").strip()
+            if value:
+                payload[key] = value
+        payload["csv_text"] = self.pn_csv_text.value or ""
+        try:
+            data = self.api.create_transfection_plan(payload)
+        except ApiError as exc:
+            self.set_status(f"创建转染方案失败：{exc}", error=True)
+            return
+        plan_id = int(data.get("plan_id") or 0)
+        self.set_status(f'{t("方案 #")}{plan_id} {t("已创建")}')
+        self.show_plan_detail(plan_id)
+
+    # ---------------- 转染方案详情 / 计数 / 密度 ----------------
+
+    def show_plan_detail(self, plan_id: int) -> None:
+        try:
+            plan = self.api.get_transfection_plan(plan_id).get("plan") or {}
+            density = self.api.get_plan_density(plan_id)
+        except ApiError as exc:
+            self.set_status(f"读取转染方案失败：{exc}", error=True)
+            return
+        self.current_plan_id = int(plan_id)
+        self.plan_detail_data = {"plan": plan, "density": density}
+        self._render_plan_detail(plan, density)
+        self.switch_view("plandetail")
+
+    @staticmethod
+    def _plan_warning_text(warning: str) -> str:
+        if get_language() != "en":
+            return warning
+        text = str(warning or "")
+        if text.startswith("尚未录入计数结果，所有条件按目标密度暂算"):
+            return "No count entered; all conditions are provisional at target density"
+        match = re.match(
+            r"细胞悬液需求 ([\d.]+) mL 超过可用量 ([\d.]+) mL（缺 ([\d.]+) mL）",
+            text,
+        )
+        if match:
+            need, available, short = match.groups()
+            return (
+                f"Cell stock demand {need} mL exceeds available {available} mL "
+                f"(short {short} mL)"
+            )
+        if text.startswith("条件 "):
+            return "Condition " + text[len("条件 "):]
+        return text
+
+    @staticmethod
+    def _density_group_text(group: dict) -> str:
+        if get_language() != "en":
+            return str(group.get("description") or "")
+        action = group.get("action")
+        target = float(group.get("target_density") or 0)
+        current = group.get("current_density")
+        tolerance = float(group.get("tolerance") or 0)
+        working = float(group.get("working_volume_ml") or 0)
+        if action == "ready":
+            return (
+                f"Current {float(current or 0):g} vs target {target:g} "
+                f"within ±{tolerance:g}; no action needed."
+            )
+        if action == "awaiting_recount":
+            return "Action confirmed; awaiting recount."
+        if action == "count_missing" or current is None:
+            return "No count entered yet."
+        if action == "dilute":
+            return (
+                f"Take stock {float(group.get('stock_volume_ml') or 0):g} mL, "
+                f"add medium {float(group.get('medium_volume_ml') or 0):g} mL "
+                f"to reach target {target:g} (working volume {working:g} mL)."
+            )
+        if action == "concentrate":
+            return (
+                f"Take stock {float(group.get('stock_volume_ml') or 0):g} mL, "
+                f"centrifuge, remove supernatant "
+                f"{float(group.get('supernatant_removed_ml') or 0):g} mL, "
+                f"resuspend in {float(group.get('medium_volume_ml') or 0):g} mL "
+                f"medium to reach target {target:g} (working volume {working:g} mL)."
+            )
+        return "-"
+
+    def _render_plan_detail(self, plan: dict, density: dict) -> None:
+        plan_id = int(plan["plan_id"])
+        project = plan.get("project") or {}
+        group = plan.get("group") or {}
+        recorded = bool(plan.get("run_id"))
+        totals = plan.get("totals") or {}
+        groups = density.get("groups") or []
+        logs = density.get("logs") or []
+        actions = [
+            make_button(t("返回方案列表"), on_click=lambda e: self.switch_view("plans")),
+        ]
+        if plan.get("project_id"):
+            actions.append(
+                make_button(
+                    t("查看项目"),
+                    on_click=lambda e, pid=int(plan["project_id"]): self.open_project_detail(pid),
+                )
+            )
+        actions.extend(
+            [
+                make_button(
+                    t("A4 操作表（Flet 打印）"),
+                    on_click=lambda e, pid=plan_id: self.open_plan_sheet(pid),
+                ),
+                make_button(
+                    t("过程追踪"),
+                    on_click=lambda e, pid=plan_id: self.show_process(pid),
+                ),
+                make_button(
+                    t("导出 CSV"),
+                    on_click=lambda e: self._open_url(
+                        self.api.transfection_plan_export_url(plan_id, "csv")
+                    ),
+                ),
+                make_button(
+                    t("导出 XLSX"),
+                    on_click=lambda e: self._open_url(
+                        self.api.transfection_plan_export_url(plan_id, "xlsx")
+                    ),
+                ),
+            ]
+        )
+        controls = [
+            ft.Text(
+                f'{t("方案 #")}{plan_id} · {plan.get("name")}',
+                size=18,
+                weight="bold",
+            ),
+            ft.Row(actions, spacing=6, wrap=True),
+            ft.Text(
+                f'{plan.get("planned_at")} · {plan.get("cell_line")} · '
+                f'{t("已保存为转染记录") if recorded else t("待执行")} · '
+                f'{t("项目 ")}{project.get("name") or "-"} · '
+                f'{t("第")}{int(group.get("group_no") or 0)}{t("组")}',
+                size=12,
+            ),
+            ft.Text(
+                f'{t("条件 ")}{len(plan.get("conditions") or [])} · '
+                f'{t("错误 ")}{int(totals.get("error_count") or 0)} · '
+                f'{t("悬液缺口 ")}'
+                f'{float(totals.get("stock_volume_shortfall_ml") or 0):g} mL',
+                size=12,
+            ),
+        ]
+        for warning in plan.get("warnings") or []:
+            controls.append(
+                ft.Text(
+                    f"⚠ {self._plan_warning_text(warning)}",
+                    color=COLORS.RED,
+                    size=12,
+                )
+            )
+        if not recorded:
+            self.pd_measured_field = ft.TextField(
+                label=t("实测密度 ×10⁶ cells/mL"),
+                value=(
+                    ""
+                    if plan.get("measured_density") is None
+                    else f'{float(plan.get("measured_density")):g}'
+                ),
+                width=220,
+            )
+            self.pd_measured_at = ft.TextField(
+                label=t("计数日期"), value=str(plan.get("measured_at") or ""), width=150
+            )
+            self.pd_stock_volume = ft.TextField(
+                label=t("可用细胞悬液 mL"),
+                value=(
+                    ""
+                    if plan.get("stock_volume_ml") is None
+                    else f'{float(plan.get("stock_volume_ml")):g}'
+                ),
+                width=170,
+            )
+            self.pd_note = ft.TextField(
+                label=t("备注"), value=str(plan.get("note") or ""), width=360
+            )
+            self.pd_save_count_button = make_button(
+                t("保存计数并重算"), on_click=self.save_plan_count
+            )
+            controls.append(
+                ft.Column(
+                    [
+                        ft.Text(t("计数结果"), weight="bold"),
+                        ft.Row(
+                            [
+                                self.pd_measured_field,
+                                self.pd_measured_at,
+                                self.pd_stock_volume,
+                            ],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                        ft.Row(
+                            [self.pd_note, self.pd_save_count_button],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                    ],
+                    spacing=4,
+                )
+            )
+            batch_options = [
+                ft.dropdown.Option(key="", text=t("（选择来源批次）"))
+            ] + [
+                ft.dropdown.Option(
+                    key=batch_id,
+                    text=f'{batch_id} · {batch.get("cell_line")} · P{batch.get("passage")}',
+                )
+                for batch_id, batch in getattr(self, "batches_by_id", {}).items()
+            ]
+            self.pd_run_batch_dd = ft.Dropdown(
+                label=t("来源批次"), width=360, options=batch_options, value=""
+            )
+            self.pd_run_date = ft.TextField(
+                label=t("转染日期"),
+                value=str(plan.get("planned_at") or ""),
+                width=140,
+            )
+            self.pd_run_operator = ft.TextField(
+                label=t("操作人"), value=str(plan.get("operator") or ""), width=140
+            )
+            self.pd_run_note = ft.TextField(
+                label=t("记录备注"), value=str(plan.get("note") or ""), width=320
+            )
+            controls.append(
+                ft.Column(
+                    [
+                        ft.Text(t("保存为转染记录"), weight="bold"),
+                        ft.Row(
+                            [self.pd_run_batch_dd, self.pd_run_date],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                        ft.Row(
+                            [
+                                self.pd_run_operator,
+                                self.pd_run_note,
+                                make_button(
+                                    t("保存为转染记录"),
+                                    on_click=self.save_plan_as_run,
+                                ),
+                            ],
+                            spacing=6,
+                            wrap=True,
+                        ),
+                    ],
+                    spacing=4,
+                )
+            )
+        controls.append(ft.Divider(height=8))
+        controls.append(ft.Text(t("转染前密度调整"), weight="bold"))
+        if plan.get("measured_density") is None:
+            controls.append(
+                ft.Text(t("录入计数后，按目标密度显示稀释/浓缩、确认与复测。"), size=12)
+            )
+        self.pd_recount_fields = {}
+        if groups:
+            if any(
+                group.get("status") in ("NEEDS_ACTION", "AWAITING_RECOUNT")
+                for group in groups
+            ):
+                controls.append(
+                    ft.Text(
+                        t("当前有目标密度需要操作或等待复测；请在下方确认/填写。"),
+                        color=COLORS.RED,
+                        size=12,
+                    )
+                )
+            for group in groups:
+                target = float(group["target_density"])
+                action = group.get("action")
+                group_controls = [
+                    ft.Text(
+                        f'{t("目标 ")}{target:g} ×10⁶ cells/mL · '
+                        f'{t("当前 ")}'
+                        f'{float(group.get("current_density") or 0):g} · '
+                        f'{t(" · 容差 ±")}'
+                        f'{float(group.get("tolerance") or 0):g} · '
+                        f'{group.get("status")}',
+                        size=12,
+                    ),
+                    ft.Text(self._density_group_text(group), size=12),
+                ]
+                if action in ("dilute", "concentrate"):
+                    group_controls.append(
+                        make_button(
+                            t("确认已执行并记录"),
+                            on_click=lambda e, value=target: self.confirm_plan_density_action(
+                                value
+                            ),
+                        )
+                    )
+                elif group.get("status") == "AWAITING_RECOUNT":
+                    result_field = ft.TextField(
+                        label=t("复测密度"), width=160, key=f"pd_recount_{target:g}"
+                    )
+                    self.pd_recount_fields[target] = result_field
+                    group_controls.append(
+                        ft.Row(
+                            [
+                                result_field,
+                                make_button(
+                                    t("保存复测结果"),
+                                    on_click=lambda e, value=target, field=result_field: self.recount_plan_density_action(
+                                        value, field
+                                    ),
+                                ),
+                            ],
+                            spacing=6,
+                            wrap=True,
+                        )
+                    )
+                controls.append(
+                    ft.Column(group_controls, spacing=3)
+                )
+                controls.append(ft.Divider(height=3))
+        controls.append(ft.Divider(height=8))
+        controls.append(ft.Text(t("条件与配方"), weight="bold"))
+        for condition in plan.get("conditions") or []:
+            calc = condition.get("calculation") or {}
+            plasmid_names = " + ".join(
+                str(item.get("name") or "")
+                for item in condition.get("plasmids") or []
+            )
+            line = (
+                f'{condition.get("condition_label") or condition.get("condition_id")} · '
+                f'{t("批次 ")}{condition.get("batch_id") or "-"} · '
+                f'{t("目标 ")}{float(condition.get("target_density") or 0):g} · '
+                f'{calc.get("adjustment") or "-"} · '
+                f'DNA {float(calc.get("dna_ug_per_well_total") or 0):g} µg · '
+                f'PEI {float(calc.get("pei_ug_per_well") or 0):g} µg · '
+                f'{t("终体积 ")}'
+                f'{float(calc.get("final_volume_ul_per_well") or 0):g} µL'
+            )
+            controls.append(ft.Text(line, size=12, selectable=True))
+            if plasmid_names:
+                controls.append(ft.Text(f'  {t("质粒：")}{plasmid_names}', size=11))
+            if calc.get("error"):
+                controls.append(
+                    ft.Text(
+                        f'  {t("错误：")}{calc.get("error")}',
+                        color=COLORS.RED,
+                        size=11,
+                    )
+                )
+        controls.append(ft.Divider(height=8))
+        controls.append(
+            ft.Text(
+                f'{t("密度调整日志（")}{len(logs)}{t(" 条）")}',
+                weight="bold",
+            )
+        )
+        for log in logs[-20:]:
+            controls.append(
+                ft.Text(
+                    f'{log.get("created_at")}{t(" · 目标 ")}'
+                    f'{float(log.get("target_density") or 0):g} · '
+                    f'{log.get("action")}{t(" · 原 ")}'
+                    f'{log.get("from_density")}{t(" · 复测 ")}'
+                    f'{log.get("result_density") or "-"}',
+                    size=11,
+                )
+            )
+        if not recorded:
+            self.pd_csv_field = ft.TextField(
+                label=t("重新导入条件 CSV（替换现有条件）"),
+                multiline=True,
+                min_lines=3,
+                max_lines=6,
+                width=720,
+            )
+            controls.append(
+                ft.Column(
+                    [
+                        ft.Text(t("替换条件（高级）"), weight="bold"),
+                        self.pd_csv_field,
+                        ft.Row(
+                            [
+                                make_button(
+                                    t("替换条件并重算"),
+                                    on_click=self.reimport_plan_conditions,
+                                ),
+                                make_button(
+                                    t("选择条件 CSV 文件"),
+                                    on_click=lambda e: self.pick_csv_file("plan_csv"),
+                                ),
+                            ]
+                        ),
+                    ],
+                    spacing=4,
+                )
+            )
+        self.plan_detail_view.controls = controls
+        self.page.update()
+
+    def open_plan_sheet(self, plan_id: int) -> None:
+        if render_transfection_sheet is None:
+            self.set_status("当前客户端缺少 A4 渲染器", error=True)
+            return
+        try:
+            data = self.api.get_transfection_plan(plan_id)
+        except ApiError as exc:
+            self.set_status(f"读取方案失败：{exc}", error=True)
+            return
+        plan = data.get("plan") or {}
+        if not plan:
+            self.set_status("方案不存在", error=True)
+            return
+        html = render_transfection_sheet(plan)
+        html = html.replace(
+            f'href="/transfection/plans/{int(plan_id)}"',
+            'href="javascript:window.close()"',
+        )
+        url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+        self._open_url(url)
+
+    def save_plan_count(self, _event=None) -> None:
+        plan_id = getattr(self, "current_plan_id", None)
+        if not plan_id:
+            return
+        payload = {}
+        for key, field in (
+            ("measured_density", self.pd_measured_field),
+            ("measured_at", self.pd_measured_at),
+            ("stock_volume_ml", self.pd_stock_volume),
+            ("note", self.pd_note),
+        ):
+            value = str(field.value or "").strip()
+            if value:
+                payload[key] = value
+        if not payload:
+            self.set_status("没有可保存的计数内容", error=True)
+            return
+        try:
+            self.api.update_transfection_plan(int(plan_id), payload)
+        except ApiError as exc:
+            self.set_status(f"保存计数失败：{exc}", error=True)
+            return
+        self.set_status("已保存计数并重算")
+        self.show_plan_detail(int(plan_id))
+
+    def confirm_plan_density_action(self, target: float) -> None:
+        plan_id = getattr(self, "current_plan_id", None)
+        if not plan_id:
+            return
+        try:
+            self.api.confirm_plan_density(int(plan_id), float(target))
+        except ApiError as exc:
+            self.set_status(f"确认密度操作失败：{exc}", error=True)
+            return
+        self.set_status("已确认密度操作，请复测")
+        self.show_plan_detail(int(plan_id))
+
+    def recount_plan_density_action(self, target: float, field) -> None:
+        plan_id = getattr(self, "current_plan_id", None)
+        if not plan_id:
+            return
+        try:
+            result = float(str(field.value or "").strip())
+        except ValueError:
+            self.set_status("复测密度必须是数字", error=True)
+            return
+        try:
+            self.api.recount_plan_density(int(plan_id), float(target), result)
+        except ApiError as exc:
+            self.set_status(f"保存复测失败：{exc}", error=True)
+            return
+        self.set_status("复测密度已保存")
+        self.show_plan_detail(int(plan_id))
+
+    def save_plan_as_run(self, _event=None) -> None:
+        plan_id = getattr(self, "current_plan_id", None)
+        if not plan_id:
+            return
+        batch_id = str(getattr(self, "pd_run_batch_dd", None).value or "").strip()
+        if not batch_id:
+            self.set_status("请选择来源批次", error=True)
+            return
+        payload = {
+            "batch_id": batch_id,
+            "date": self.pd_run_date.value or "",
+            "operator": self.pd_run_operator.value or "",
+            "note": self.pd_run_note.value or "",
+        }
+        try:
+            data = self.api.commit_transfection_plan(int(plan_id), payload)
+        except ApiError as exc:
+            self.set_status(f"保存为转染记录失败：{exc}", error=True)
+            return
+        self.set_status(
+            f'已保存为转染记录 #{data.get("run_id") or data.get("action_id") or "-"}'
+        )
+        self.show_plan_detail(int(plan_id))
+
+    def reimport_plan_conditions(self, _event=None) -> None:
+        plan_id = getattr(self, "current_plan_id", None)
+        if not plan_id:
+            return
+        csv_text = str(getattr(self, "pd_csv_field", None).value or "").strip()
+        if not csv_text:
+            self.set_status("请粘贴长表 CSV", error=True)
+            return
+        try:
+            self.api.update_transfection_plan(
+                int(plan_id), {"csv_text": csv_text}
+            )
+        except ApiError as exc:
+            self.set_status(f"重新导入条件失败：{exc}", error=True)
+            return
+        self.set_status("已替换条件并重算")
+        self.show_plan_detail(int(plan_id))
+
+    # ---------------- 转染过程追踪 ----------------
+
+    PROCESS_FIELD_LABELS = {
+        "d1_density": "D1 密度",
+        "d1_viability": "D1 活率 %",
+        "d1_diameter": "D1 直径 µm",
+        "d1_at": "D1 时间",
+        "d35_density": "D3-5 密度",
+        "d35_viability": "D3-5 活率 %",
+        "d35_diameter": "D3-5 直径 µm",
+        "d35_at": "D3-5 时间",
+        "harvest_density": "收获密度",
+        "harvest_viability": "收获活率 %",
+        "harvest_diameter": "收获直径 µm",
+        "harvest_at": "收获时间",
+        "titer_mg_per_l": "表达量 mg/L",
+        "purity_percent": "纯度 %",
+        "feed_volume_ml": "补料体积 mL",
+        "note": "备注",
+    }
+
+    def show_process(self, plan_id: int, selected=None) -> None:
+        try:
+            data = self.api.get_plan_process(plan_id)
+        except ApiError as exc:
+            self.set_status(f"读取过程追踪失败：{exc}", error=True)
+            return
+        self.process_plan_id = int(plan_id)
+        self.process_data = data
+        conditions = data.get("plan", {}).get("conditions") or []
+        condition_ids = [
+            str(item.get("condition_id") or "") for item in conditions
+        ]
+        selected = str(selected or "")
+        if selected not in condition_ids:
+            selected = condition_ids[0] if condition_ids else ""
+        self.process_selected = selected
+        self._render_process_view(data, selected)
+        self.switch_view("process")
+
+    def on_process_condition_change(self, _event=None) -> None:
+        selected = str(self.pr_condition_dd.value or "")
+        self.process_selected = selected
+        self._render_process_view(self.process_data, selected)
+        self.page.update()
+
+    def _render_process_view(self, data: dict, selected: str) -> None:
+        plan = data.get("plan") or {}
+        plan_id = int(plan.get("plan_id") or self.process_plan_id)
+        conditions = plan.get("conditions") or []
+        rows_by_condition = {
+            str(row.get("condition_id") or ""): row
+            for row in data.get("process_rows") or []
+        }
+        condition = next(
+            (
+                item
+                for item in conditions
+                if str(item.get("condition_id") or "") == selected
+            ),
+            None,
+        )
+        row = rows_by_condition.get(selected, {})
+        controls = [
+            ft.Text(
+                f'{t("转染过程追踪 · 方案 #")}{plan_id}',
+                size=18,
+                weight="bold",
+            ),
+            ft.Row(
+                [
+                    make_button(
+                        t("返回方案"),
+                        on_click=lambda e: self.show_plan_detail(plan_id),
+                    )
+                ],
+                spacing=6,
+            ),
+            ft.Text(
+                f'{plan.get("name")} · {plan.get("cell_line")} · '
+                f'{len(conditions)}{t(" 条件 · ")}'
+                f'{int(data.get("measurement_count") or 0)}'
+                f'{t(" 条多次测量")}',
+                size=12,
+            ),
+        ]
+        if not conditions:
+            controls.append(ft.Text(t("方案没有条件"), size=12))
+            self.process_view.controls = controls
+            return
+        self.pr_condition_dd = ft.Dropdown(
+            label=t("选择条件"),
+            width=560,
+            value=selected,
+            options=[
+                ft.dropdown.Option(
+                    key=str(item.get("condition_id") or ""),
+                    text=(
+                        f'{item.get("label") or item.get("condition_id")} · '
+                        f'{item.get("condition_id")} · '
+                        f'{t("批次 ")}{item.get("batch_id") or "-"}'
+                    ),
+                )
+                for item in conditions
+            ],
+        )
+        bind_change(self.pr_condition_dd, self.on_process_condition_change)
+        controls.append(self.pr_condition_dd)
+        if condition is None:
+            self.process_view.controls = controls
+            return
+        self.pr_fields = {}
+        group_defs = [
+            ("D1", ("d1_density", "d1_viability", "d1_diameter", "d1_at")),
+            (
+                "D3-5",
+                ("d35_density", "d35_viability", "d35_diameter", "d35_at"),
+            ),
+            (
+                "收获",
+                (
+                    "harvest_density",
+                    "harvest_viability",
+                    "harvest_diameter",
+                    "harvest_at",
+                ),
+            ),
+            (
+                "汇总",
+                ("titer_mg_per_l", "purity_percent", "feed_volume_ml", "note"),
+            ),
+        ]
+        for title, fields in group_defs:
+            field_controls = []
+            for field in fields:
+                field_control = ft.TextField(
+                    label=t(self.PROCESS_FIELD_LABELS.get(field, field)),
+                    value=(
+                        ""
+                        if row.get(field) is None
+                        else str(row.get(field))
+                    ),
+                    width=150 if field != "note" else 360,
+                )
+                self.pr_fields[field] = field_control
+                field_controls.append(field_control)
+            controls.append(ft.Text(t(title), weight="bold"))
+            controls.append(ft.Row(field_controls, spacing=6, wrap=True))
+        controls.append(
+            make_button(
+                t("保存当前条件的过程读数"),
+                on_click=self.save_process_condition,
+            )
+        )
+        controls.append(ft.Divider(height=8))
+        controls.append(ft.Text(t("多次测量"), weight="bold"))
+        stages = data.get("stages") or ["D1", "D3-5", "HARVEST"]
+        stage_labels = data.get("stage_labels") or {}
+        self.pr_stage_dd = ft.Dropdown(
+            label=t("阶段"),
+            width=150,
+            value="D1",
+            options=[
+                ft.dropdown.Option(
+                    key=str(stage),
+                    text=t(str(stage_labels.get(str(stage), stage))),
+                )
+                for stage in stages
+            ],
+        )
+        self.pr_date = ft.TextField(
+            label=t("测量日期"),
+            value=datetime.date.today().isoformat(),
+            width=140,
+        )
+        self.pr_density = ft.TextField(label=t("密度"), width=120)
+        self.pr_viability = ft.TextField(label=t("活率 %"), width=120)
+        self.pr_diameter = ft.TextField(label=t("直径 µm"), width=120)
+        self.pr_sample_no = ft.TextField(label=t("样本次序号（可空）"), width=150)
+        self.pr_operator = ft.TextField(label=t("操作人"), width=140)
+        self.pr_note = ft.TextField(label=t("备注"), width=260)
+        controls.append(
+            ft.Row(
+                [
+                    self.pr_stage_dd,
+                    self.pr_date,
+                    self.pr_density,
+                    self.pr_viability,
+                    self.pr_diameter,
+                    self.pr_sample_no,
+                    self.pr_operator,
+                ],
+                spacing=6,
+                wrap=True,
+            )
+        )
+        controls.append(
+            ft.Row(
+                [
+                    self.pr_note,
+                    make_button(
+                        t("添加一次测量"),
+                        on_click=self.add_process_measurement,
+                    ),
+                ],
+                spacing=6,
+                wrap=True,
+            )
+        )
+        measurements = data.get("measurements") or []
+        if not measurements:
+            controls.append(ft.Text(t("还没有多次测量"), size=12))
+        else:
+            for measurement in measurements:
+                controls.append(
+                    ft.Row(
+                        [
+                            ft.Text(
+                                f'#{measurement.get("measurement_id")} · '
+                                f'{measurement.get("condition_id")} · '
+                                f'{t(str(stage_labels.get(str(measurement.get("stage")), measurement.get("stage"))))} · '
+                                f'{measurement.get("measured_at")} · '
+                                f'{t("密度 ")}{measurement.get("density")} · '
+                                f'{t("活率 ")}{measurement.get("viability")} · '
+                                f'{t("直径 ")}{measurement.get("diameter")}',
+                                size=11,
+                                selectable=True,
+                            ),
+                            make_button(
+                                t("删除"),
+                                on_click=lambda e, mid=int(
+                                    measurement.get("measurement_id") or 0
+                                ): self.delete_process_measurement(mid),
+                            ),
+                        ],
+                        spacing=6,
+                        wrap=True,
+                    )
+                )
+        self.process_view.controls = controls
+
+    def save_process_condition(self, _event=None) -> None:
+        if not getattr(self, "process_selected", ""):
+            return
+        payload = {"condition_id": self.process_selected}
+        for field, control in (self.pr_fields or {}).items():
+            payload[field] = control.value or ""
+        try:
+            self.api.save_plan_process(self.process_plan_id, payload)
+        except ApiError as exc:
+            self.set_status(f"保存过程读数失败：{exc}", error=True)
+            return
+        self.set_status("过程读数已保存")
+        self.show_process(self.process_plan_id, self.process_selected)
+
+    def add_process_measurement(self, _event=None) -> None:
+        if not getattr(self, "process_selected", ""):
+            return
+        payload = {
+            "condition_id": self.process_selected,
+            "stage": self.pr_stage_dd.value or "D1",
+            "measured_at": self.pr_date.value or "",
+            "density": self.pr_density.value or "",
+            "viability": self.pr_viability.value or "",
+            "diameter": self.pr_diameter.value or "",
+            "sample_no": self.pr_sample_no.value or "",
+            "note": self.pr_note.value or "",
+            "operator": self.pr_operator.value or "",
+        }
+        try:
+            self.api.add_plan_measurement(self.process_plan_id, payload)
+        except ApiError as exc:
+            self.set_status(f"添加测量失败：{exc}", error=True)
+            return
+        self.set_status("测量已保存")
+        self.show_process(self.process_plan_id, self.process_selected)
+
+    def delete_process_measurement(self, measurement_id: int) -> None:
+        if not measurement_id:
+            return
+        try:
+            self.api.delete_plan_measurement(self.process_plan_id, measurement_id)
+        except ApiError as exc:
+            self.set_status(f"删除测量失败：{exc}", error=True)
+            return
+        self.set_status("测量已删除")
+        self.show_process(self.process_plan_id, self.process_selected)
+
+    # ---------------- CSV 文件选择 ----------------
+
+    def _ensure_csv_picker(self) -> None:
+        if getattr(self, "csv_file_picker", None) is not None:
+            return
+        picker = ft.FilePicker()
+        services = getattr(self.page, "services", None)
+        if services is not None:
+            services.append(picker)
+        else:
+            overlay = getattr(self.page, "overlay", None)
+            if overlay is not None:
+                overlay.append(picker)
+        self.csv_file_picker = picker
+        self.page.update()
+
+    def pick_csv_file(self, target: str) -> None:
+        self._ensure_csv_picker()
+        runner = getattr(self.page, "run_task", None)
+        if not callable(runner):
+            self.set_status("当前 Flet 版本不支持文件选择，请直接粘贴 CSV", error=True)
+            return
+        picker = self.csv_file_picker
+
+        async def _pick() -> None:
+            try:
+                files = await picker.pick_files(
+                    dialog_title=t("选择 CSV 文件"),
+                    file_type=ft.FilePickerFileType.CUSTOM,
+                    allowed_extensions=["csv", "txt"],
+                    with_data=True,
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.set_status(f"文件选择失败：{exc}", error=True)
+                return
+            if not files:
+                return
+            file = files[0]
+            data = getattr(file, "bytes", None)
+            if data is None:
+                path = getattr(file, "path", None)
+                if path:
+                    try:
+                        with open(path, "rb") as handle:
+                            data = handle.read()
+                    except OSError as exc:
+                        self.set_status(f"读取文件失败：{exc}", error=True)
+                        return
+            if not data:
+                self.set_status("CSV 文件为空", error=True)
+                return
+            try:
+                text = bytes(data).decode("utf-8-sig")
+            except (TypeError, UnicodeDecodeError) as exc:
+                self.set_status(f"CSV 不是 UTF-8 文本：{exc}", error=True)
+                return
+            self._apply_csv_file(target, text)
+
+        runner(_pick)
+
+    def _apply_csv_file(self, target: str, text: str) -> None:
+        if target == "project_design":
+            self.pf_design_csv.value = text
+            self.set_status("已载入设计 CSV 文件")
+        elif target == "plan_csv":
+            self.pd_csv_field.value = text
+            self.set_status("已载入条件 CSV 文件")
+        elif target == "plan_new_csv":
+            self.pn_csv_text.value = text
+            self.set_status("已载入新方案条件 CSV 文件")
+        else:
+            return
+        self.page.update()
+
     def _build_layout(self) -> None:
         font_path = os.path.join(ASSETS_DIR, UI_FONT_FILE)
         if os.path.exists(font_path):
@@ -816,6 +2851,9 @@ class SplitMateApp:
         for key, label in (
             ("cellops", "细胞操作"),
             ("tree", "批次谱系"),
+            ("counts", "计数"),
+            ("projects", "项目"),
+            ("plans", "方案"),
         ):
             if key == "cellops":
                 handler = lambda e: self.switch_view(self.current_subview or "passage")
@@ -848,10 +2886,19 @@ class SplitMateApp:
         }
         self.cellops_content = ft.Container(content=self.subviews["passage"])
         self.cellops_tabs = ft.Row(list(self.subview_buttons.values()), spacing=8, wrap=True)
+        self.plan_detail_view = ft.Column([], spacing=8)
+        self.plan_new_view = ft.Column(self._plan_new_controls(), spacing=8)
+        self.process_view = ft.Column([], spacing=8)
 
         self.views = {
             "cellops": ft.Column([self.cellops_tabs, self.cellops_content], spacing=8),
             "tree": ft.Column(self._tree_controls(), spacing=8),
+            "counts": ft.Column(self._count_controls(), spacing=8),
+            "projects": ft.Column(self._project_controls(), spacing=8),
+            "plans": ft.Column(self._plan_list_controls(), spacing=8),
+            "plandetail": self.plan_detail_view,
+            "plannew": self.plan_new_view,
+            "process": self.process_view,
             "settings": ft.Column(self._settings_controls(), spacing=8),
             "review": ft.Column(self._review_controls(), spacing=8),
         }
@@ -1165,12 +3212,8 @@ class SplitMateApp:
                     ft.Text(t("转染用量"), size=16, weight="bold"),
                     ft.Container(expand=True),
                     make_button(
-                        t("转染实验方案（新页面）"),
-                        on_click=self.open_transfection_plans,
-                    ),
-                    make_button(
-                        t("CHO 项目（新页面）"),
-                        on_click=self.open_projects,
+                        t("转染实验方案（Flet）"),
+                        on_click=lambda e: self.switch_view("plans"),
                     ),
                     make_button(t("返回传代"), on_click=lambda e: self.switch_view("passage")),
                 ]
@@ -1328,7 +3371,7 @@ class SplitMateApp:
         status_buttons = ft.Row(
             [
                 make_button(
-                    f"标记{label}",
+                    f'{t("标记")}{t(label)}',
                     on_click=(lambda e, s=key: self.set_batch_status(s)),
                 )
                 for key, label in STATUS_LABELS.items()
@@ -1338,8 +3381,10 @@ class SplitMateApp:
         return [
             ft.Text(t("批次谱系"), size=16, weight="bold"),
             ft.Text(
-                "选一个批次作为根节点，向下展开后代。"
-                "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。",
+                t(
+                    "选一个批次作为根节点，向下展开后代。"
+                    "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。"
+                ),
                 size=11,
             ),
             ft.Row(
@@ -1442,7 +3487,8 @@ class SplitMateApp:
             ft.Text(t("生效预览"), size=12, weight="bold"),
             self.config_preview_text,
             ft.Text(
-                "改动从「生效日期」起用于计算；更早日期的记录仍按当时配置。", size=10
+                t("改动从「生效日期」起用于计算；更早日期的记录仍按当时配置。"),
+                size=10,
             ),
         ]
 
@@ -1558,15 +3604,33 @@ class SplitMateApp:
             field.value = str(config.get(key, "") or "")
         self._render_config_preview(data.get("preview"))
         self.page.update()
-        self.set_status(f'已读取 {data.get("date")} 生效的配置')
+        self.set_status(
+            f'{t("已读取 ")}{data.get("date")}{t(" 生效的配置")}'
+        )
 
     def _render_config_preview(self, preview: dict | None) -> None:
         """把服务端返回的生效预览显示在设置视图里。"""
         if not preview:
-            self.config_preview_text.value = "暂无预览"
+            self.config_preview_text.value = t("暂无预览")
+            return
+        if get_language() == "en":
+            try:
+                on_date = datetime.date.fromisoformat(str(preview.get("date")))
+                weekday = on_date.strftime("%a")
+            except ValueError:
+                weekday = "-"
+            label = preview.get("label") or {}
+            c2 = preview.get("c2")
+            self.config_preview_text.value = (
+                f"Next passage {preview.get('date') or '-'} ({weekday}) uses "
+                f"C2={fmt_number(c2)} ×10⁶ cells/mL; "
+                f"label {fmt_number(label.get('width_mm'))}×"
+                f"{fmt_number(label.get('height_mm'))} mm @ "
+                f"{label.get('dpi') or '-'} dpi"
+            )
             return
         self.config_preview_text.value = str(
-            preview.get("text") or preview.get("warning") or "暂无预览"
+            preview.get("text") or preview.get("warning") or t("暂无预览")
         )
 
     def save_settings(self, _event=None) -> None:
@@ -1588,7 +3652,9 @@ class SplitMateApp:
             self.set_status(f"保存失败：{exc}", error=True)
             return
         self.load_settings(on_date=data.get("effective_from"))
-        self.set_status(f'已保存，从 {data.get("effective_from")} 起生效')
+        self.set_status(
+            f'{t("已保存，从 ")}{data.get("effective_from")}{t(" 起生效")}'
+        )
 
     # ---------------- 数据复核 ----------------
 
@@ -1600,17 +3666,18 @@ class SplitMateApp:
         try:
             sessions = self.api.list_pending()
         except ApiError as exc:
-            self.review_status.value = f"读取待复核数据失败：{exc}"
-            self.set_status(f"读取待复核数据失败：{exc}", error=True)
+            message = f'{t("读取待复核数据失败：")}{exc}'
+            self.review_status.value = message
+            self.set_status(message, error=True)
             return
         self.review_sessions = sessions
         current = (self.review_dd.value or "").strip()
-        options = [ft.dropdown.Option(key="", text="（选择待复核会话）")]
+        options = [ft.dropdown.Option(key="", text=t("（选择待复核会话）"))]
         for session in sessions:
-            batch = session.get("batch_id") or "（首次传代）"
+            batch = session.get("batch_id") or t("（首次传代）")
             text = (
                 f'{batch} · {session.get("count_date")} · '
-                f'{session.get("attempt_count")} 次'
+                f'{session.get("attempt_count")} {t("次")}'
             )
             options.append(ft.dropdown.Option(key=session.get("session_key"), text=text))
         self.review_dd.options = options
@@ -1625,7 +3692,7 @@ class SplitMateApp:
         self.review_analysis_text.value = ""
         if not sessions:
             self.review_status.value = (
-                "暂无待复核数据：Warning/Error 的计数会暂存在这里"
+                t("暂无待复核数据：Warning/Error 的计数会暂存在这里")
             )
             self.review_detail.value = ""
             self.review_analyze_button.disabled = True
@@ -1658,12 +3725,16 @@ class SplitMateApp:
             lines.append(
                 f'{index}. {attempt.get("stored_at") or "-"} · {level}'
                 f' · n={metrics.get("n")}'
-                f' · 均值={fmt_number(metrics.get("avg"))}'
+                f' · {t("均值=")}{fmt_number(metrics.get("avg"))}'
                 f' · RD={fmt_number(metrics.get("rd"))}'
                 f' · CV={fmt_number(metrics.get("cv"))}'
             )
             raw = attempt.get("raw_counts") or []
-            lines.append("   原始计数: " + ", ".join(fmt_number(value) for value in raw))
+            lines.append(
+                "   "
+                + t("原始计数: ")
+                + ", ".join(fmt_number(value) for value in raw)
+            )
         self.review_detail.value = "\n".join(lines)
 
         count = int(session.get("attempt_count") or 0)
@@ -1671,22 +3742,26 @@ class SplitMateApp:
         ready = bool(session.get("review_ready")) and count >= minimum
         self.review_analyze_button.disabled = not ready
         if ready:
-            self.review_status.value = f"已累计 {count} 次，可点击「跨实验统计」"
+            self.review_status.value = (
+                f'{t("已累计 ")}{count}{t(" 次，可点击「跨实验统计」")}'
+            )
         else:
             self.review_status.value = (
-                f"已累计 {count} 次，还需 {max(0, minimum - count)} 次"
+                f'{t("已累计 ")}{count}{t(" 次，还需 ")}'
+                f'{max(0, minimum - count)}{t(" 次")}'
             )
 
     def do_review_analysis(self, _event=None) -> None:
         key = (self.review_dd.value or "").strip()
         if not key:
-            self.review_status.value = "请先选择一个待复核会话"
+            self.review_status.value = t("请先选择一个待复核会话")
             return
         try:
             data = self.api.analyze_pending(key)
         except ApiError as exc:
-            self.review_status.value = f"统计失败：{exc}"
-            self.set_status(f"统计失败：{exc}", error=True)
+            message = f'{t("统计失败：")}{exc}'
+            self.review_status.value = message
+            self.set_status(message, error=True)
             return
         self.state["review_analysis"] = data
         self._render_review_analysis(data)
@@ -1699,29 +3774,30 @@ class SplitMateApp:
         dispersion = review.get("dispersion") or {}
         level = review.get("level")
         title = {
-            "normal": "统计复核通过",
-            "warning": "统计复核有警告",
-            "error": "统计复核不可用",
+            "normal": t("统计复核通过"),
+            "warning": t("统计复核有警告"),
+            "error": t("统计复核不可用"),
         }.get(level, str(level or "-"))
         relative = ci.get("relative_half_width")
         limit = review.get("ci_halfwidth")
         lines = [
-            f'{title}（合并 {data.get("attempt_count")} 次尝试，n={ci.get("n")}）',
-            f'合并均值 {fmt_number(metrics.get("avg"))} ×10⁶ cells/mL',
+            f'{title}{t("（合并 ")}{data.get("attempt_count")}'
+            f'{t(" 次尝试，n=")}{ci.get("n")})',
+            f'{t("合并均值 ")}{fmt_number(metrics.get("avg"))} ×10⁶ cells/mL',
             (
                 f'95% CI {fmt_number(ci.get("ci_low"))} ~ {fmt_number(ci.get("ci_high"))}'
                 if ci.get("ci_low") is not None
-                else "95% CI：样本太少，无法计算"
+                else t("95% CI：样本太少，无法计算")
             ),
             (
-                f'相对半宽 {fmt_number(float(relative) * 100)}%'
-                f'（上限 {fmt_number(float(limit) * 100)}%）'
+                f'{t("相对半宽 ")}{fmt_number(float(relative) * 100)}%'
+                f'{t("（上限 ")}{fmt_number(float(limit) * 100)}%)'
                 if relative is not None and limit is not None
-                else "相对半宽：无法计算"
+                else t("相对半宽：无法计算")
             ),
             (
                 f'RD={fmt_number(metrics.get("rd"))}　CV={fmt_number(metrics.get("cv"))}'
-                f'　离散度：{dispersion.get("level") or "-"}'
+                f'{t("　离散度：")}{dispersion.get("level") or "-"}'
                 f'（{dispersion.get("message") or "-"}）'
             ),
         ]
@@ -1731,40 +3807,45 @@ class SplitMateApp:
             for index, bottle in enumerate(bottles, 1):
                 bottle_recipe = bottle.get("recipe") or {}
                 lines.append(
-                    f'第 {index} 瓶（{bottle.get("condition") or "未命名"}）：'
+                    f'{t("第 ")}{index}{t(" 瓶（")}'
+                    f'{bottle.get("condition") or t("未命名")}{t("）：")}'
                     f'C2={fmt_number(bottle_recipe.get("c2"))}'
                     f'　V1={fmt_number(bottle_recipe.get("v1"))} mL'
-                    f'　补加培养基={fmt_number(bottle_recipe.get("medium"))} mL'
+                    f'{t("　补加培养基=")}'
+                    f'{fmt_number(bottle_recipe.get("medium"))} mL'
                 )
         elif recipe:
             lines.append(
-                f'按合并均值：V1={fmt_number(recipe.get("v1"))} mL'
-                f'　补加培养基={fmt_number(recipe.get("medium"))} mL'
+                f'{t("按合并均值：V1=")}{fmt_number(recipe.get("v1"))} mL'
+                f'{t("　补加培养基=")}{fmt_number(recipe.get("medium"))} mL'
             )
         if level == "error":
-            lines.append("结论：仍不可用，请继续计数、重数，或明确选择强制记录")
+            lines.append(
+                t("结论：仍不可用，请继续计数、重数，或明确选择强制记录")
+            )
         self.review_analysis_text.value = "\n".join(lines)
         can_record = bool(data.get("can_record"))
         self.review_record_button.disabled = not can_record
         self.review_status.value = (
-            "已算出合并结果，可确认后生成标签并记录"
+            t("已算出合并结果，可确认后生成标签并记录")
             if can_record
-            else "合并结果仍不可用，不能按统计复核记录"
+            else t("合并结果仍不可用，不能按统计复核记录")
         )
 
     def do_review_record(self, _event=None) -> None:
         key = (self.review_dd.value or "").strip()
         if not key:
-            self.review_status.value = "请先选择一个待复核会话"
+            self.review_status.value = t("请先选择一个待复核会话")
             return
         try:
             data = self.api.record_statistical_review(key)
         except ApiError as exc:
-            self.review_status.value = f"记录失败：{exc}"
-            self.set_status(f"记录失败：{exc}", error=True)
+            message = f'{t("记录失败：")}{exc}'
+            self.review_status.value = message
+            self.set_status(message, error=True)
             return
         if not data.get("recorded"):
-            self.review_status.value = "统计复核没有写入记录"
+            self.review_status.value = t("统计复核没有写入记录")
             self.set_status("统计复核没有写入记录", error=True)
             return
         self.state["last_batch"] = data.get("batch_id")
@@ -1798,7 +3879,7 @@ class SplitMateApp:
                         f'#{experiment.get("experiment_id")} · '
                         f'{experiment.get("name")} · '
                         f'{experiment.get("cell_line")} · '
-                        f'{experiment.get("arm_count", 0)} 瓶'
+                        f'{experiment.get("arm_count", 0)}{t(" 瓶")}'
                     ),
                 )
             )
@@ -1814,7 +3895,7 @@ class SplitMateApp:
             self.load_growth_experiment()
         else:
             self.growth_detail = {}
-            self.growth_info_text.value = "还没有生长实验"
+            self.growth_info_text.value = t("还没有生长实验")
             self.growth_arms_text.value = ""
             self.growth_measure_rows_column.controls.clear()
             self.growth_measurements_text.value = ""
@@ -1837,7 +3918,7 @@ class SplitMateApp:
                 )
             )
         if not options:
-            options = [ft.dropdown.Option(key="", text="（暂无可用批次）")]
+            options = [ft.dropdown.Option(key="", text=t("（暂无可用批次）"))]
         self.growth_batch_dd.options = options
         valid = {option.key for option in options}
         if self.growth_batch_dd.value not in valid:
@@ -1846,7 +3927,7 @@ class SplitMateApp:
     def load_growth_experiment(self, _event=None) -> None:
         key = (self.growth_experiment_dd.value or "").strip()
         if not key:
-            self.growth_info_text.value = "请选择一个生长实验"
+            self.growth_info_text.value = t("请选择一个生长实验")
             self.growth_arms_text.value = ""
             self.growth_measure_rows_column.controls.clear()
             self.growth_measurements_text.value = ""
@@ -1860,8 +3941,8 @@ class SplitMateApp:
         try:
             data = self.api.get_growth_experiment(int(key))
         except ApiError as exc:
-            self.set_status(f"读取生长实验详情失败：{exc}", error=True)
-            self.growth_plot_status.value = f"读取详情失败：{exc}"
+            self.set_status(f'{t("读取生长实验详情失败：")}{exc}', error=True)
+            self.growth_plot_status.value = f'{t("读取详情失败：")}{exc}'
             return
         self.growth_detail = data
         experiment = data.get("experiment") or {}
@@ -1869,9 +3950,9 @@ class SplitMateApp:
         measurements = data.get("measurements") or []
         self.growth_info_text.value = (
             f'{experiment.get("name")} · {experiment.get("cell_line")} · '
-            f'开始 {experiment.get("started_at")} · '
+            f'{t("开始 ")}{experiment.get("started_at")} · '
             f'{experiment.get("status")} · '
-            f'计划 {experiment.get("planned_days") or "-"} 天'
+            f'{t("计划 ")}{experiment.get("planned_days") or "-"}{t(" 天")}'
         )
         status = str(experiment.get("status") or "ACTIVE").upper()
         set_button_label(
@@ -1882,10 +3963,12 @@ class SplitMateApp:
         arm_lines = []
         for arm in arms:
             arm_lines.append(
-                f'#{arm.get("arm_id")} · {arm.get("condition") or "未命名"} · '
-                f'批次 {arm.get("batch_id")} · {arm.get("measurement_count", 0)} 次'
+                f'#{arm.get("arm_id")} · '
+                f'{arm.get("condition") or t("未命名")} · '
+                f'{t("批次 ")}{arm.get("batch_id")} · '
+                f'{arm.get("measurement_count", 0)}{t(" 次")}'
             )
-        self.growth_arms_text.value = "\n".join(arm_lines) or "还没有瓶，先添加"
+        self.growth_arms_text.value = "\n".join(arm_lines) or t("还没有瓶，先添加")
         self._update_growth_batch_options(arms)
 
         self.growth_measure_rows_column.controls.clear()
@@ -1893,7 +3976,7 @@ class SplitMateApp:
         for arm in arms:
             field = ft.TextField(
                 label=(
-                    f'#{arm.get("arm_id")} {arm.get("condition") or "未命名"}'
+                    f'#{arm.get("arm_id")} {arm.get("condition") or t("未命名")}'
                     f' · {arm.get("batch_id")}'
                 ),
                 width=320,
@@ -1905,17 +3988,22 @@ class SplitMateApp:
         for item in reversed(measurements[-30:]):
             measurement_lines.append(
                 f'{item.get("measured_at")} · #{item.get("arm_id")} '
-                f'{item.get("condition") or "未命名"} · '
-                f'均值 {fmt_number(item.get("avg_density"))} · {item.get("verdict")}'
+                f'{item.get("condition") or t("未命名")} · '
+                f'{t("均值 ")}{fmt_number(item.get("avg_density"))} · '
+                f'{item.get("verdict")}'
             )
-        self.growth_measurements_text.value = "\n".join(measurement_lines) or "还没有测量记录"
+        self.growth_measurements_text.value = "\n".join(
+            measurement_lines
+        ) or t("还没有测量记录")
 
         self.growth_plot_available = bool(data.get("plot_available"))
         if self.growth_plot_available:
             self._refresh_growth_plot()
         else:
             self.growth_plot_image.visible = False
-            self.growth_plot_status.value = "绘图接口待接入（见 docs/growth-plot-interface.md）"
+            self.growth_plot_status.value = t(
+                "绘图接口待接入（见 docs/growth-plot-interface.md）"
+            )
         self.page.update()
 
     def create_growth_experiment(self, _event=None) -> None:
@@ -2012,8 +4100,12 @@ class SplitMateApp:
         counts = {}
         for item in results:
             counts[item.get("verdict")] = counts.get(item.get("verdict"), 0) + 1
-        summary = "，".join(f"{key}={value}" for key, value in counts.items())
-        self.set_status(f"已保存 {len(results)} 条测量（{summary}）", warning=True)
+        separator = ", " if get_language() == "en" else "，"
+        summary = separator.join(f"{key}={value}" for key, value in counts.items())
+        self.set_status(
+            f'{t("已保存 ")}{len(results)}{t(" 条测量（")}{summary})',
+            warning=True,
+        )
         for field in self.growth_measurement_fields.values():
             field.value = ""
         self.load_growth_experiment()
@@ -2042,7 +4134,9 @@ class SplitMateApp:
         if not key:
             return
         if not self.growth_plot_available:
-            self.growth_plot_status.value = "绘图接口待接入（见 docs/growth-plot-interface.md）"
+            self.growth_plot_status.value = t(
+                "绘图接口待接入（见 docs/growth-plot-interface.md）"
+            )
             self.growth_plot_image.visible = False
             self.page.update()
             return
@@ -2056,7 +4150,7 @@ class SplitMateApp:
         )
         self.growth_plot_image.src = f"{url}&t={int(time.time())}"
         self.growth_plot_image.visible = True
-        self.growth_plot_status.value = f"已请求曲线（纵轴：{scale}）"
+        self.growth_plot_status.value = f'{t("已请求曲线（纵轴：")}{scale})'
         self.page.update()
 
     def toggle_language(self, _event=None) -> None:
@@ -2092,6 +4186,12 @@ class SplitMateApp:
         self.page.update()
         if name == "growth":
             self.load_growth_experiments()
+        if name == "counts":
+            self.load_basic_counts()
+        if name == "projects":
+            self.load_projects()
+        if name == "plans":
+            self.load_transfection_plans()
         if name == "transfection":
             if not self.tx_defaults_loaded:
                 self.load_transfection_defaults()
@@ -2281,8 +4381,9 @@ class SplitMateApp:
     def _after_connected(self, info: dict) -> None:
         self._sync_connection_ui(True)
         self.set_status(
-            f'已连接 v{info.get("version")} · 批次 {info.get("db_batches")} 条'
-            f' · 标签 {info.get("label", {}).get("size_mm")} mm'
+            f'{t("已连接")} v{info.get("version")} · '
+            f'{t("批次")} {info.get("db_batches")} · '
+            f'{t("标签")} {info.get("label", {}).get("size_mm")} mm'
         )
         self.refresh_batches()
 
@@ -3527,15 +5628,63 @@ class SplitMateApp:
         if run_id is None:
             self.set_status("请先选择转染记录", error=True)
             return
-        self._open_url(self.api.transfection_card_url(run_id))
+        if render_transfection_card is None:
+            self.set_status("当前客户端缺少操作卡渲染器", error=True)
+            return
+        try:
+            run = self.api.get_transfection_run(run_id)
+        except ApiError as exc:
+            self.set_status(f"读取转染记录失败：{exc}", error=True)
+            return
+        if not run:
+            self.set_status("转染记录不存在", error=True)
+            return
+        html = render_transfection_card(run)
+        url = "data:text/html;charset=utf-8," + urllib.parse.quote(html)
+        self._open_url(url)
 
     def open_transfection_plans(self, _event=None) -> None:
         """在新页面打开转染实验方案（批量导入/计数/操作指导表）。"""
         self._open_url(self.api.transfection_plans_url())
 
     def open_projects(self, _event=None) -> None:
-        """在新页面打开 CHO 项目（新建项目/3 组实验/批次号）。"""
+        """在新页面打开项目列表（新建项目/实验组/批次号）。"""
         self._open_url(self.api.projects_url())
+
+    def open_counts(self, _event=None) -> None:
+        """在新页面打开基础计数（计数后搜索导入具体操作）。"""
+        self._open_url(self.api.counts_url())
+
+    def apply_query_count(self, _event=None) -> None:
+        """网页 URL 带 count_id&target=passage 时，把基础计数带进传代表单。"""
+        query = getattr(self.page, "query", None)
+        if query is None:
+            return
+        try:
+            values = query.to_dict if hasattr(query, "to_dict") else query
+        except Exception:  # noqa: BLE001 - Flet 版本/路由变化
+            return
+        if not hasattr(values, "get"):
+            return
+        if str(values.get("target") or "") != "passage":
+            return
+        try:
+            count_id = int(str(values.get("count_id") or ""))
+        except ValueError:
+            return
+        try:
+            data = self.api.get_basic_count(count_id)
+            count = data.get("count") or {}
+        except Exception as exc:  # noqa: BLE001
+            self.set_status(f"基础计数导入失败：{exc}", error=True)
+            return
+        if not (count.get("raw_counts") or []):
+            self.set_status(
+                f'{t("基础计数 #")}{count_id}{t(" 没有原始计数")}',
+                error=True,
+            )
+            return
+        self._apply_basic_count_to_passage(count)
 
     def open_transfection_tube_label(self, tube: str) -> None:
         """下载当前分组 DNA/PEI 管的 BMP 标签。"""
@@ -3773,13 +5922,15 @@ class SplitMateApp:
 
         def describe(batch_id: str) -> str:
             node = nodes.get(batch_id, {})
-            status = labels.get(node.get("status", ""), node.get("status", "?"))
+            status = t(
+                labels.get(node.get("status", ""), node.get("status", "?"))
+            )
             passage = node.get("passage")
             suffix = f" · P{passage}" if passage is not None else ""
             return f"{batch_id}{suffix} · {status}"
 
         root = data["root"]
-        lines = [f"【当前】{describe(root)}"]
+        lines = [f'{t("【当前】")}{describe(root)}']
 
         chain: list[str] = []
         cursor = root
@@ -3789,7 +5940,10 @@ class SplitMateApp:
                 break
             cursor = ups[0]
             chain.append(describe(cursor))
-        lines.append("【来源】" + (" ← ".join(chain) if chain else "（无，首次传代）"))
+        lines.append(
+            t("【来源】")
+            + (" ← ".join(chain) if chain else t("（无，首次传代）"))
+        )
 
         descendants: list[str] = []
         queue = [(root, 0)]
@@ -3803,9 +5957,9 @@ class SplitMateApp:
                 descendants.append("  " * depth + f"→ {describe(child)}")
                 queue.append((child, depth + 1))
         if descendants:
-            lines.append("【后代】\n" + "\n".join(descendants))
+            lines.append(t("【后代】") + "\n" + "\n".join(descendants))
         else:
-            lines.append("【后代】（暂无）")
+            lines.append(t("【后代】（暂无）"))
         return "\n".join(lines)
 
     # 图谱布局常量
@@ -3965,44 +6119,56 @@ class SplitMateApp:
         records = data.get("records") or []
         status = str(batch.get("status") or "")
         lines = [
-            f'批次 {batch.get("batch_id")} · P{batch.get("passage")} · '
+            f'{t("批次 ")}{batch.get("batch_id")} · P{batch.get("passage")} · '
             f'{t(STATUS_LABELS.get(status, status))}',
-            f'创建 {str(batch.get("created_at") or "")[:19]}　备注 {batch.get("note") or "-"}',
+            f'{t("创建 ")}{str(batch.get("created_at") or "")[:19]}'
+            f'{t("　备注 ")}{batch.get("note") or "-"}',
         ]
 
         actions = data.get("actions") or []
         if actions:
             lines.append(
-                f'最近动作 {actions[0].get("type")} · {actions[0].get("action_date")} · '
+                f'{t("最近动作 ")}{actions[0].get("type")} · '
+                f'{actions[0].get("action_date")} · '
                 f'{actions[0].get("operator") or "-"}'
             )
 
         if not records:
-            lines.append("（这条批次没有关联的传代计算记录）")
+            lines.append(t("（这条批次没有关联的传代计算记录）"))
         for record in records[:3]:
             counts = record.get("raw_counts") or []
             lines.append("─" * 30)
-            lines.append(f'计数 {counts}　平均 {record.get("avg_density"):.3f} ×10⁶ cells/mL')
             lines.append(
-                f'判定 {record.get("verdict")}　RD={record.get("rd")}　CV={record.get("cv")}　'
+                f'{t("计数 ")}{counts}{t("　平均 ")}'
+                f'{record.get("avg_density"):.3f} ×10⁶ cells/mL'
+            )
+            lines.append(
+                f'{t("判定 ")}{record.get("verdict")}　RD={record.get("rd")}'
+                f'　CV={record.get("cv")}　'
                 f'{record.get("check_details") or ""}'
             )
             lines.append(
-                f'目标 C2={record.get("c2")} ×10⁶ cells/mL　目标体积 V2={record.get("v2")} mL'
+                f'{t("目标 C2=")}{record.get("c2")} ×10⁶ cells/mL'
+                f'{t("　目标体积 V2=")}{record.get("v2")} mL'
             )
             lines.append(
-                f'原液 V1={record.get("v1")} mL　补加培养基 {record.get("medium_volume")} mL'
+                f'{t("原液 V1=")}{record.get("v1")} mL'
+                f'{t("　补加培养基 ")}{record.get("medium_volume")} mL'
             )
             if record.get("condition"):
-                lines.append(f'条件 {record.get("condition")}')
+                lines.append(f'{t("条件 ")}{record.get("condition")}')
             fields = record.get("label_fields") or {}
             if fields:
                 additive = fields.get("additive") or ""
                 lines.append(
-                    f'标签 {fields.get("mix_type")} = {fields.get("volume")} {additive}'.rstrip()
+                    f'{t("标签 ")}{fields.get("mix_type")} = '
+                    f'{fields.get("volume")} {additive}'.rstrip()
                 )
             if record.get("label_path"):
-                lines.append(f'标签文件 {str(record["label_path"]).rsplit("/", 1)[-1]}')
+                lines.append(
+                    f'{t("标签文件 ")}'
+                    f'{str(record["label_path"]).rsplit("/", 1)[-1]}'
+                )
 
         self.tree_detail.value = "\n".join(lines)
         self.page.update()
@@ -4021,7 +6187,9 @@ class SplitMateApp:
         if self.current_view != "tree":
             self.switch_view("tree")
         if not silent:
-            self.set_status(f"已展开 {len(self.tree_rendered_ids)} 个批次")
+            self.set_status(
+                f'{t("已展开 ")}{len(self.tree_rendered_ids)}{t(" 个批次")}'
+            )
 
     def set_batch_status(self, status: str) -> None:
         batch_id = (self.tree_dd.value or "").strip()
@@ -4077,7 +6245,7 @@ class SplitMateApp:
             batches = self.api.list_batches(limit=200)
         except ApiError:
             return
-        options = [ft.dropdown.Option(key="", text="（无 / 首次传代）")]
+        options = [ft.dropdown.Option(key="", text=t("（无 / 首次传代）"))]
         for batch in batches:
             options.append(
                 ft.dropdown.Option(
@@ -4114,7 +6282,8 @@ def main(page) -> None:
         file=sys.stderr,
         flush=True,
     )
-    SplitMateApp(page)
+    app = SplitMateApp(page)
+    app.apply_query_count()
 
 
 if __name__ == "__main__":

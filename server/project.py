@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import re
 
 import transfection_plan
 
@@ -25,31 +26,6 @@ DEFAULT_FIXED_SOP = (
     "转染后 24 h 补料 1/10 总体积；转染后 7 D 收获。"
 )
 
-DEFAULT_GROUPS = (
-    {
-        "group_no": 1,
-        "planned_date": "2026-12-31",
-        "batch_prefix": "TF-20260101",
-        "batch_count": 18,
-        "status": "ACTIVE",
-    },
-    {
-        "group_no": 2,
-        "planned_date": "2027-01-05",
-        "batch_prefix": "TF20260108",
-        "batch_count": 18,
-        "status": "PLANNED",
-    },
-    {
-        "group_no": 3,
-        "planned_date": "2027-01-07",
-        "batch_prefix": "TF20260115",
-        "batch_count": 18,
-        "status": "PLANNED",
-    },
-)
-
-
 def generate_batch_ids(prefix: str, count: int) -> list[str]:
     prefix = str(prefix or "").strip().rstrip("-")
     if not prefix:
@@ -62,49 +38,51 @@ def generate_batch_ids(prefix: str, count: int) -> list[str]:
 
 
 def project_form_defaults() -> dict:
-    """新建项目页的默认值（可按实际项目修改）。"""
+    """新建项目页的通用默认值；具体项目（如 CHO）作为数据记录。"""
+    today = dt.date.today().isoformat()
     return {
-        "name": "CHO 瞬转小试",
-        "cell_line": "CHO",
+        "name": "",
+        "cell_line": "",
         "operator": "",
         "note": "",
-        "vessel_type": "tube",
-        "vessel_label": "生物反应管",
-        "seeded_volume_ml": "10",
-        "medium_volume_ml": "0",
+        "vessel_type": "plate",
+        "vessel_label": "6 孔板",
+        "seeded_volume_ml": "2",
+        "medium_volume_ml": "2",
         "vessels_per_condition": "1",
-        "complex_volume_ml": "0.5",
-        "complex_volume_mode": "per_tube_final",
+        "complex_volume_ml": "0.2",
+        "complex_volume_mode": "final",
         "dna_stock_a_ug_per_ul": "1.0",
         "dna_stock_b_ug_per_ul": "1.0",
         "pei_stock_mg_per_ml": "1.0",
-        "plasmid_a_name": "质粒A（轻链）",
-        "plasmid_a_target": "抗体轻链",
-        "plasmid_b_name": "质粒B（重链）",
-        "plasmid_b_target": "抗体重链",
+        "plasmid_a_name": "质粒A",
+        "plasmid_a_target": "",
+        "plasmid_b_name": "质粒B",
+        "plasmid_b_target": "",
         "dna_mass_ratio_a": "1",
         "dna_mass_ratio_b": "1",
         "feed_ratio": "0.1",
         "harvest_days": "7",
-        "fixed_sop": DEFAULT_FIXED_SOP,
+        "density_tolerance": "0.1",
+        "fixed_sop": "",
         "design_csv": "",
-        "group_1_date": DEFAULT_GROUPS[0]["planned_date"],
-        "group_1_prefix": DEFAULT_GROUPS[0]["batch_prefix"],
-        "group_1_count": str(DEFAULT_GROUPS[0]["batch_count"]),
+        "group_1_date": today,
+        "group_1_prefix": f"PRJ-{today.replace('-', '')}",
+        "group_1_count": "1",
         "group_1_passage": "",
         "group_1_media_lot": "",
         "group_1_shaker": "",
         "group_1_status": "ACTIVE",
-        "group_2_date": DEFAULT_GROUPS[1]["planned_date"],
-        "group_2_prefix": DEFAULT_GROUPS[1]["batch_prefix"],
-        "group_2_count": str(DEFAULT_GROUPS[1]["batch_count"]),
+        "group_2_date": "",
+        "group_2_prefix": "",
+        "group_2_count": "",
         "group_2_passage": "",
         "group_2_media_lot": "",
         "group_2_shaker": "",
         "group_2_status": "PLANNED",
-        "group_3_date": DEFAULT_GROUPS[2]["planned_date"],
-        "group_3_prefix": DEFAULT_GROUPS[2]["batch_prefix"],
-        "group_3_count": str(DEFAULT_GROUPS[2]["batch_count"]),
+        "group_3_date": "",
+        "group_3_prefix": "",
+        "group_3_count": "",
         "group_3_passage": "",
         "group_3_media_lot": "",
         "group_3_shaker": "",
@@ -166,6 +144,101 @@ def _split_batch_ids(value) -> list[str]:
     return ids
 
 
+def _parse_plasmids(form: dict) -> list[dict]:
+    """读取动态质粒行；兼容旧的 A/B 字段。"""
+    indices = sorted(
+        {
+            int(match.group(1))
+            for key in form.keys()
+            for match in [re.match(r"plasmid_name_(\d+)$", str(key))]
+            if match
+        }
+    )
+    plasmids = []
+    if indices:
+        for index in indices[:20]:
+            name_raw = str(form.get(f"plasmid_name_{index}") or "").strip()
+            target_raw = str(form.get(f"plasmid_target_{index}") or "").strip()
+            stock_raw = str(form.get(f"plasmid_stock_{index}") or "").strip()
+            ratio_raw = str(form.get(f"plasmid_ratio_{index}") or "").strip()
+            if not (name_raw or target_raw or stock_raw or ratio_raw):
+                continue
+            if not name_raw:
+                raise ProjectInputError(f"第 {index + 1} 个质粒缺少名称")
+            plasmids.append(
+                {
+                    "name": _text(name_raw, "质粒名称", 80, optional=False),
+                    "target": _text(target_raw, "质粒目的基因", 120),
+                    "dna_stock_ug_per_ul": _number(
+                        stock_raw or "1.0",
+                        f"第 {index + 1} 个质粒母液浓度",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                    "mass_ratio": _number(
+                        ratio_raw or "1",
+                        f"第 {index + 1} 个质粒质量比",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                }
+            )
+    provided = form.get("plasmids")
+    if not plasmids and isinstance(provided, list):
+        for index, item in enumerate(provided[:20], start=1):
+            if not isinstance(item, dict):
+                continue
+            name_raw = str(item.get("name") or "").strip()
+            if not name_raw:
+                continue
+            plasmids.append(
+                {
+                    "name": _text(name_raw, "质粒名称", 80, optional=False),
+                    "target": _text(item.get("target"), "质粒目的基因", 120),
+                    "dna_stock_ug_per_ul": _number(
+                        item.get("dna_stock_ug_per_ul") or "1.0",
+                        f"第 {index} 个质粒母液浓度",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                    "mass_ratio": _number(
+                        item.get("mass_ratio") or "1",
+                        f"第 {index} 个质粒质量比",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                }
+            )
+    if not plasmids:
+        for prefix in ("a", "b"):
+            name_raw = str(form.get(f"plasmid_{prefix}_name") or "").strip()
+            if not name_raw:
+                continue
+            plasmids.append(
+                {
+                    "name": _text(name_raw, "质粒名称", 80, optional=False),
+                    "target": _text(
+                        form.get(f"plasmid_{prefix}_target"), "质粒目的基因", 120
+                    ),
+                    "dna_stock_ug_per_ul": _number(
+                        form.get(f"dna_stock_{prefix}_ug_per_ul") or "1.0",
+                        f"质粒{prefix.upper()}母液浓度",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                    "mass_ratio": _number(
+                        form.get(f"dna_mass_ratio_{prefix}") or "1",
+                        f"质粒{prefix.upper()}质量比",
+                        minimum=0,
+                        exclusive_min=True,
+                    ),
+                }
+            )
+    if not plasmids:
+        raise ProjectInputError("至少需要 1 个质粒组分")
+    return plasmids
+
+
 def parse_project_form(form: dict) -> tuple[dict, list[dict]]:
     """把“新建项目”表单转成项目字段与 1–3 个实验组。"""
     name = _text(form.get("name"), "项目名称", 120, optional=False)
@@ -187,6 +260,9 @@ def parse_project_form(form: dict) -> tuple[dict, list[dict]]:
         raise ProjectInputError(
             "复合物体积口径只能是 final、per_tube 或 per_tube_final"
         )
+    plasmids = _parse_plasmids(form)
+    first = plasmids[0]
+    second = plasmids[1] if len(plasmids) > 1 else {}
     project = {
         "name": name,
         "cell_line": cell_line,
@@ -221,48 +297,21 @@ def parse_project_form(form: dict) -> tuple[dict, list[dict]]:
             exclusive_min=True,
         ),
         "complex_volume_mode": complex_mode,
-        "dna_stock_a_ug_per_ul": _number(
-            form.get("dna_stock_a_ug_per_ul") or "1.0",
-            "质粒A母液浓度",
-            minimum=0,
-            exclusive_min=True,
-        ),
-        "dna_stock_b_ug_per_ul": _number(
-            form.get("dna_stock_b_ug_per_ul") or "1.0",
-            "质粒B母液浓度",
-            minimum=0,
-            exclusive_min=True,
-        ),
+        "dna_stock_a_ug_per_ul": first["dna_stock_ug_per_ul"],
+        "dna_stock_b_ug_per_ul": second.get("dna_stock_ug_per_ul") or 1.0,
         "pei_stock_mg_per_ml": _number(
             form.get("pei_stock_mg_per_ml") or "1.0",
             "PEI 母液浓度",
             minimum=0,
             exclusive_min=True,
         ),
-        "plasmid_a_name": _text(
-            form.get("plasmid_a_name") or "质粒A（轻链）", "质粒A名称", 80
-        ),
-        "plasmid_a_target": _text(
-            form.get("plasmid_a_target") or "抗体轻链", "质粒A目的基因", 120
-        ),
-        "plasmid_b_name": _text(
-            form.get("plasmid_b_name") or "质粒B（重链）", "质粒B名称", 80
-        ),
-        "plasmid_b_target": _text(
-            form.get("plasmid_b_target") or "抗体重链", "质粒B目的基因", 120
-        ),
-        "dna_mass_ratio_a": _number(
-            form.get("dna_mass_ratio_a") or "1",
-            "质粒A质量比",
-            minimum=0,
-            exclusive_min=True,
-        ),
-        "dna_mass_ratio_b": _number(
-            form.get("dna_mass_ratio_b") or "1",
-            "质粒B质量比",
-            minimum=0,
-            exclusive_min=True,
-        ),
+        "dna_mass_ratio_a": first["mass_ratio"],
+        "dna_mass_ratio_b": second.get("mass_ratio") or 1.0,
+        "plasmid_a_name": first["name"],
+        "plasmid_a_target": first["target"],
+        "plasmid_b_name": second.get("name") or "",
+        "plasmid_b_target": second.get("target") or "",
+        "plasmids": plasmids,
         "feed_ratio": _number(
             form.get("feed_ratio") or "0.1",
             "补料比例",
@@ -274,9 +323,13 @@ def parse_project_form(form: dict) -> tuple[dict, list[dict]]:
             "收获天数",
             minimum=0,
         ),
-        "fixed_sop": _text(
-            form.get("fixed_sop") or DEFAULT_FIXED_SOP, "固定 SOP", 2000
+        "density_tolerance": _number(
+            form.get("density_tolerance") or "0.1",
+            "密度容差",
+            minimum=0,
+            exclusive_min=True,
         ),
+        "fixed_sop": _text(form.get("fixed_sop"), "固定 SOP", 2000),
     }
     groups = []
     for group_no in (1, 2, 3):
@@ -297,12 +350,8 @@ def parse_project_form(form: dict) -> tuple[dict, list[dict]]:
             )
         )
         batch_ids = generate_batch_ids(prefix, count)
-        default_group = next(
-            (item for item in DEFAULT_GROUPS if item["group_no"] == group_no), {}
-        )
         planned_date = _text(
             form.get(f"group_{group_no}_date")
-            or default_group.get("planned_date")
             or dt.date.today().isoformat(),
             "计划日期",
             40,
@@ -454,11 +503,28 @@ def build_plan_from_project(project: dict, group: dict) -> dict:
             f"第 {group.get('group_no')} 组有 {len(batch_ids)} 个批次号，"
             f"设计表有 {len(design_rows)} 个条件，请保持一致"
         )
-    total_ratio = float(project["dna_mass_ratio_a"]) + float(
-        project["dna_mass_ratio_b"]
-    )
-    share_a = float(project["dna_mass_ratio_a"]) / total_ratio
-    share_b = float(project["dna_mass_ratio_b"]) / total_ratio
+    plasmids = list(project.get("plasmids") or [])
+    if not plasmids:
+        for prefix in ("a", "b"):
+            name = str(project.get(f"plasmid_{prefix}_name") or "").strip()
+            if not name:
+                continue
+            plasmids.append(
+                {
+                    "name": name,
+                    "target": project.get(f"plasmid_{prefix}_target") or "",
+                    "dna_stock_ug_per_ul": project.get(
+                        f"dna_stock_{prefix}_ug_per_ul"
+                    )
+                    or 1.0,
+                    "mass_ratio": project.get(f"dna_mass_ratio_{prefix}") or 1.0,
+                }
+            )
+    if not plasmids:
+        raise ProjectInputError("项目至少需要 1 个质粒组分")
+    total_ratio = sum(float(item.get("mass_ratio") or 0) for item in plasmids)
+    if total_ratio <= 0:
+        raise ProjectInputError("质粒质量比之和必须大于 0")
     header = list(transfection_plan.CSV_COLUMNS)
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=header, lineterminator="\n")
@@ -484,19 +550,19 @@ def build_plan_from_project(project: dict, group: dict) -> dict:
             "condition_note": "",
             "plasmid_note": "",
         }
-        for plasmid_key, share, name_key, target_key, stock_key in (
-            ("a", share_a, "plasmid_a_name", "plasmid_a_target", "dna_stock_a_ug_per_ul"),
-            ("b", share_b, "plasmid_b_name", "plasmid_b_target", "dna_stock_b_ug_per_ul"),
-        ):
+        for plasmid in plasmids:
+            share = float(plasmid.get("mass_ratio") or 0) / total_ratio
             writer.writerow(
                 {
                     **common,
-                    "plasmid_name": project[name_key],
-                    "target_gene": project[target_key],
+                    "plasmid_name": str(plasmid.get("name") or ""),
+                    "target_gene": str(plasmid.get("target") or ""),
                     "dna_ug_per_million_cells": (
                         f"{design['dna_ug_per_million_cells'] * share:g}"
                     ),
-                    "dna_stock_ug_per_ul": f"{float(project[stock_key]):g}",
+                    "dna_stock_ug_per_ul": (
+                        f"{float(plasmid.get('dna_stock_ug_per_ul') or 1.0):g}"
+                    ),
                 }
             )
     planned_date = group.get("planned_date") or dt.date.today().isoformat()
@@ -548,3 +614,134 @@ def create_plan_for_group(database, project: dict, group: dict) -> int:
         conditions=plan["conditions"],
     )
     return int(result["plan_id"])
+
+
+def project_edit_form(project_row: dict, groups: list[dict]) -> dict:
+    """把已有项目/实验组还原成新建项目表单结构，供编辑页预填。"""
+    form = project_form_defaults()
+    project_fields = (
+        "name",
+        "cell_line",
+        "operator",
+        "note",
+        "design_csv",
+        "vessel_type",
+        "vessel_label",
+        "seeded_volume_ml",
+        "medium_volume_ml",
+        "vessels_per_condition",
+        "complex_volume_ml",
+        "complex_volume_mode",
+        "dna_stock_a_ug_per_ul",
+        "dna_stock_b_ug_per_ul",
+        "pei_stock_mg_per_ml",
+        "plasmid_a_name",
+        "plasmid_a_target",
+        "plasmid_b_name",
+        "plasmid_b_target",
+        "dna_mass_ratio_a",
+        "dna_mass_ratio_b",
+        "feed_ratio",
+        "harvest_days",
+        "density_tolerance",
+        "fixed_sop",
+    )
+    for field in project_fields:
+        value = project_row.get(field)
+        form[field] = "" if value is None else str(value)
+    plasmids = list(project_row.get("plasmids") or [])
+    if not plasmids:
+        for prefix in ("a", "b"):
+            name = str(project_row.get(f"plasmid_{prefix}_name") or "").strip()
+            if not name:
+                continue
+            plasmids.append(
+                {
+                    "name": name,
+                    "target": project_row.get(f"plasmid_{prefix}_target") or "",
+                    "dna_stock_ug_per_ul": project_row.get(
+                        f"dna_stock_{prefix}_ug_per_ul"
+                    )
+                    or 1.0,
+                    "mass_ratio": project_row.get(f"dna_mass_ratio_{prefix}") or 1.0,
+                }
+            )
+    form["plasmids"] = plasmids
+    for group in groups or []:
+        group_no = int(group.get("group_no") or 0)
+        if group_no not in (1, 2, 3):
+            continue
+        form[f"group_{group_no}_date"] = group.get("planned_date") or ""
+        form[f"group_{group_no}_prefix"] = group.get("batch_prefix") or ""
+        form[f"group_{group_no}_count"] = str(len(group.get("batch_ids") or []))
+        form[f"group_{group_no}_passage"] = group.get("cell_passage") or ""
+        form[f"group_{group_no}_media_lot"] = group.get("media_lot") or ""
+        form[f"group_{group_no}_shaker"] = group.get("shaker") or ""
+        form[f"group_{group_no}_status"] = group.get("status") or "PLANNED"
+    return form
+
+
+def edit_project(database, project_id: int, form: dict) -> dict:
+    """编辑未执行项目：更新项目/实验组，并重新生成已存在的未执行方案。"""
+    project_row = database.get_project(project_id)
+    if project_row is None:
+        raise ProjectInputError(f"项目不存在：{project_id}")
+    if not database.project_is_editable(project_id):
+        raise ProjectInputError("项目已有执行/过程数据，不能编辑")
+    project_fields, groups = parse_project_form(form)
+    existing_groups = {
+        int(group["group_no"]): group
+        for group in database.list_project_groups(project_id)
+    }
+    for group in groups:
+        group_no = int(group["group_no"])
+        if group_no in existing_groups:
+            group["group_id"] = existing_groups[group_no]["group_id"]
+    existing_plans = database.list_transfection_plans(
+        limit=200, project_id=project_id
+    )
+    plans_by_group = {
+        int(plan["group_id"]): plan
+        for plan in existing_plans
+        if plan.get("group_id") is not None
+    }
+    for group_id, plan in plans_by_group.items():
+        if not any(int(group.get("group_id") or 0) == group_id for group in groups):
+            raise ProjectInputError(
+                "已有方案的实验组不能删除；请保留该组或先删除其方案"
+            )
+    project_for_build = {
+        **project_row,
+        **project_fields,
+        "project_id": int(project_id),
+    }
+    built_plans = []
+    for group in groups:
+        existing_plan = plans_by_group.get(int(group.get("group_id") or 0))
+        if existing_plan is None:
+            continue
+        built_plans.append(
+            (
+                int(existing_plan["plan_id"]),
+                build_plan_from_project(project_for_build, group),
+            )
+        )
+    database.update_project(
+        project_id, fields=project_fields, groups=groups
+    )
+    for plan_id, new_plan in built_plans:
+        database.update_transfection_plan(
+            plan_id,
+            {
+                "name": new_plan["name"],
+                "planned_at": new_plan["planned_at"],
+                "cell_line": new_plan["cell_line"],
+                "operator": new_plan["operator"],
+                "note": new_plan["note"],
+                "vessel_type": new_plan["vessel_type"],
+                "seeded_volume_ml": new_plan["seeded_volume_ml"],
+                "settings": new_plan["settings"],
+                "conditions": new_plan["conditions"],
+            },
+        )
+    return database.get_project(project_id)

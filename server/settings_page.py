@@ -8,6 +8,8 @@ from __future__ import annotations
 from html import escape
 from string import Template
 
+from page_links import api_base_url
+
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 
 TEMPLATE = Template(
@@ -130,7 +132,7 @@ $weekday_fields
 <h2>最近变更</h2>
 $recent_table
 
-<p class="hint"><a href="$home_url">返回首页</a> · <a href="/transfection/plans">转染实验方案</a> · <a href="/api/health">健康检查</a></p>
+<p class="hint"><a href="$home_url">返回首页</a> · <a href="/transfection/plans">转染实验方案</a> · <a href="$api_base/api/health">健康检查</a></p>
 </body>
 </html>
 """
@@ -256,4 +258,5 @@ def render(
         operator=escape(operator),
         recent_table=recent_table,
         home_url=escape(home_url),
+        api_base=escape(api_base_url()),
     )

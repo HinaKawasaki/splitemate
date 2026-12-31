@@ -10,7 +10,7 @@
 """
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 
@@ -35,16 +35,27 @@ class SplitMateApi:
         base_url: str = "http://127.0.0.1:8010",
         timeout: float = 10,
         browser_base_url: str = "",
+        pages_base_url: str = "",
         health_timeout: float = 2.5,
     ) -> None:
         self.base_url = str(base_url or "").rstrip("/")
         # 浏览器取标签图片用的地址；留空表示和服务端地址相同
         self.browser_base_url = str(browser_base_url or "").rstrip("/") or self.base_url
+        pages = str(pages_base_url or "").strip().rstrip("/")
+        if not pages:
+            parts = urlsplit(self.base_url)
+            host = parts.hostname or "127.0.0.1"
+            if ":" in host:
+                host = f"[{host}]"
+            pages = f"{parts.scheme or 'http'}://{host}:8551"
+        self.pages_base_url = pages
         self.timeout = timeout
         # 健康检查要快：启动时用它判断"这个地址到底能不能用"，
         # 卡 10 秒会让人以为网页挂了。
         self.health_timeout = health_timeout
         self._session = requests.Session()
+        # Flet 界面使用中文错误提示；外部 API 调用默认返回英文。
+        self._session.headers["X-SplitMate-Client"] = "flet"
         # None = 还没测过；True/False = 上一次请求的连通性结论
         self.reachable: bool | None = None
         self.last_error = ""
@@ -450,15 +461,231 @@ class SplitMateApi:
 
     def transfection_card_url(self, run_id: int) -> str:
         """可打印的转染操作卡（浏览器打开）。"""
-        return f"{self.browser_base_url}/api/transfection/runs/{int(run_id)}/card"
+        return f"{self.pages_base_url}/transfection/runs/{int(run_id)}/card"
 
     def transfection_plans_url(self) -> str:
         """转染实验方案页面（独立网页）。"""
-        return f"{self.browser_base_url}/transfection/plans"
+        return f"{self.pages_base_url}/transfection/plans"
 
     def projects_url(self) -> str:
-        """CHO 项目列表页面（独立网页）。"""
-        return f"{self.browser_base_url}/projects"
+        """项目列表页面（独立网页）。"""
+        return f"{self.pages_base_url}/projects"
+
+    def new_project_url(self) -> str:
+        return f"{self.pages_base_url}/projects/new"
+
+    def project_url(self, project_id: int) -> str:
+        return f"{self.pages_base_url}/projects/{int(project_id)}"
+
+    def edit_project_url(self, project_id: int) -> str:
+        return f"{self.pages_base_url}/projects/{int(project_id)}/edit"
+
+    def transfection_plan_url(self, plan_id: int) -> str:
+        return f"{self.pages_base_url}/transfection/plans/{int(plan_id)}"
+
+    def transfection_plan_sheet_url(self, plan_id: int) -> str:
+        return f"{self.pages_base_url}/transfection/plans/{int(plan_id)}/sheet"
+
+    def transfection_plan_process_url(self, plan_id: int) -> str:
+        return f"{self.pages_base_url}/transfection/plans/{int(plan_id)}/process"
+
+    def transfection_plan_density_url(self, plan_id: int) -> str:
+        return f"{self.pages_base_url}/transfection/plans/{int(plan_id)}/density"
+
+    def transfection_plan_export_url(self, plan_id: int, fmt: str) -> str:
+        return (
+            f"{self.browser_base_url}/api/transfection/plans/"
+            f"{int(plan_id)}/export.{fmt}"
+        )
+
+    def list_transfection_plans(self, limit: int = 200) -> list[dict]:
+        data = self._request(
+            "GET", f"/api/transfection/plans?limit={int(limit)}"
+        )
+        return data.get("plans") or []
+
+    def get_transfection_plan(self, plan_id: int) -> dict:
+        return self._request("GET", f"/api/transfection/plans/{int(plan_id)}")
+
+    def update_transfection_plan(self, plan_id: int, payload: dict) -> dict:
+        return self._request(
+            "PATCH", f"/api/transfection/plans/{int(plan_id)}", json=payload
+        )
+
+    def create_transfection_plan(self, payload: dict) -> dict:
+        return self._request("POST", "/api/transfection/plans", json=payload)
+
+    def get_plan_density(self, plan_id: int) -> dict:
+        return self._request(
+            "GET", f"/api/transfection/plans/{int(plan_id)}/density"
+        )
+
+    def confirm_plan_density(self, plan_id: int, target_density: float) -> dict:
+        return self._request(
+            "POST",
+            f"/api/transfection/plans/{int(plan_id)}/density/confirm",
+            json={"target_density": target_density},
+        )
+
+    def recount_plan_density(
+        self, plan_id: int, target_density: float, result_density: float
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/transfection/plans/{int(plan_id)}/density/recount",
+            json={
+                "target_density": target_density,
+                "result_density": result_density,
+            },
+        )
+
+    def commit_transfection_plan(self, plan_id: int, payload: dict) -> dict:
+        return self._request(
+            "POST",
+            f"/api/transfection/plans/{int(plan_id)}/run",
+            json=payload,
+        )
+
+    def get_plan_process(self, plan_id: int) -> dict:
+        return self._request(
+            "GET", f"/api/transfection/plans/{int(plan_id)}/process"
+        )
+
+    def save_plan_process(self, plan_id: int, payload: dict) -> dict:
+        return self._request(
+            "POST", f"/api/transfection/plans/{int(plan_id)}/process", json=payload
+        )
+
+    def add_plan_measurement(self, plan_id: int, payload: dict) -> dict:
+        return self._request(
+            "POST",
+            f"/api/transfection/plans/{int(plan_id)}/measurements",
+            json=payload,
+        )
+
+    def delete_plan_measurement(
+        self, plan_id: int, measurement_id: int
+    ) -> dict:
+        return self._request(
+            "DELETE",
+            f"/api/transfection/plans/{int(plan_id)}/measurements/"
+            f"{int(measurement_id)}",
+        )
+
+    def counts_url(self) -> str:
+        """基础计数页面（独立网页）。"""
+        return f"{self.pages_base_url}/counts"
+
+    def list_projects(self, limit: int = 200) -> list[dict]:
+        data = self._request("GET", f"/api/projects?limit={int(limit)}")
+        return data.get("projects") or []
+
+    def get_project_form_defaults(self) -> dict:
+        return self._request("GET", "/api/projects/form-defaults").get("form") or {}
+
+    def get_project(self, project_id: int) -> dict:
+        return self._request("GET", f"/api/projects/{int(project_id)}")
+
+    def get_project_edit_form(self, project_id: int) -> dict:
+        return (
+            self._request(
+                "GET", f"/api/projects/{int(project_id)}/edit-form"
+            ).get("form")
+            or {}
+        )
+
+    def create_project(self, payload: dict) -> dict:
+        return self._request("POST", "/api/projects", json=payload)
+
+    def update_project(self, project_id: int, payload: dict) -> dict:
+        return self._request(
+            "PATCH", f"/api/projects/{int(project_id)}", json=payload
+        )
+
+    def create_project_group_plan(self, project_id: int, group_id: int) -> dict:
+        return self._request(
+            "POST",
+            f"/api/projects/{int(project_id)}/groups/{int(group_id)}/plan",
+        )
+
+    def get_basic_count(self, count_id: int) -> dict:
+        return self._request("GET", f"/api/basic-counts/{int(count_id)}")
+
+    def list_basic_counts(self, limit: int = 100) -> list[dict]:
+        data = self._request("GET", f"/api/basic-counts?limit={int(limit)}")
+        return data.get("counts") or []
+
+    def create_basic_count(
+        self,
+        *,
+        raw_counts,
+        measured_at: str,
+        batch_id: str = "",
+        cell_line: str = "",
+        sample_name: str = "",
+        viability=None,
+        diameter=None,
+        operator: str = "",
+        note: str = "",
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/basic-counts",
+            json={
+                "raw_counts": list(raw_counts),
+                "measured_at": measured_at,
+                "batch_id": batch_id,
+                "cell_line": cell_line,
+                "sample_name": sample_name,
+                "viability": viability,
+                "diameter": diameter,
+                "operator": operator,
+                "note": note,
+            },
+        )
+
+    def get_basic_count_targets(self, count_id: int) -> dict:
+        return self._request(
+            "GET", f"/api/basic-counts/{int(count_id)}/targets"
+        )
+
+    def import_basic_count_growth(
+        self,
+        count_id: int,
+        *,
+        experiment_id: int,
+        arm_id: int,
+        measured_at: str,
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/basic-counts/{int(count_id)}/import-growth",
+            json={
+                "experiment_id": experiment_id,
+                "arm_id": arm_id,
+                "measured_at": measured_at,
+            },
+        )
+
+    def import_basic_count_process(
+        self,
+        count_id: int,
+        *,
+        plan_id: int,
+        condition_id: str,
+        stage: str,
+        measured_at: str,
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/basic-counts/{int(count_id)}/import-process",
+            json={
+                "plan_id": plan_id,
+                "condition_id": condition_id,
+                "stage": stage,
+                "measured_at": measured_at,
+            },
+        )
 
     def transfection_tube_label_url(
         self, run_id: int, group_id: int, tube: str, download: bool = True

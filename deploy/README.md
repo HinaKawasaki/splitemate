@@ -1,6 +1,7 @@
 # 用 systemd 托管（可选）
 
-实验室里那台一直开着的机器，建议用 systemd 用户服务托管两个进程，替代
+实验室里那台一直开着的机器，建议用 systemd 用户服务托管两个进程（纯 API、
+Flet 主界面），替代
 `nohup ./run_server.sh &`：
 
 - 崩了自动拉起（`Restart=always`，3 秒后重试，1 分钟内最多 10 次）；
@@ -34,7 +35,7 @@ deploy/install.sh --api-url http://192.168.1.10:8010
 
 | 实例 | 进程 | 默认端口 | 环境变量 |
 |---|---|---|---|
-| `splitemate@api` | `server/app.py` | 8010 | `~/.config/splitemate/api.env` |
+| `splitemate@api` | `server/api_app.py`（纯 `/api`） | 8010 | `~/.config/splitemate/api.env` |
 | `splitemate@web` | `client/main.py` | 8550 | `~/.config/splitemate/web.env` |
 
 ## 日常运维

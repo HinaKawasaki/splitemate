@@ -68,6 +68,12 @@ class NoLaunchPage(MockPage):
     launch_url = None
 
 
+class QueryPage(MockPage):
+    """带 URL query 的页面，用来测基础计数带出到传代表单。"""
+
+    query = {"count_id": "1", "target": "passage"}
+
+
 def texts(column) -> str:
     return "\n".join(str(c.value) for c in column.controls if getattr(c, "value", None))
 
@@ -163,10 +169,18 @@ def main() -> int:
         and page.launched[-1].endswith("/transfection/plans"),
         page.launched[-1] if page.launched else "",
     )
+    counts_launch_before = len(page.launched)
+    app.open_counts()
+    report.check(
+        "客户端打开基础计数页",
+        len(page.launched) == counts_launch_before + 1
+        and page.launched[-1].endswith("/counts"),
+        page.launched[-1] if page.launched else "",
+    )
     projects_launch_before = len(page.launched)
     app.open_projects()
     report.check(
-        "客户端打开 CHO 项目页",
+        "客户端打开项目页",
         len(page.launched) == projects_launch_before + 1
         and page.launched[-1].endswith("/projects"),
         page.launched[-1] if page.launched else "",
@@ -394,8 +408,8 @@ def main() -> int:
         report.check(
             "客户端打开操作卡",
             len(page.launched) == launched_before + 1
-            and page.launched[-1].endswith(
-                f'/api/transfection/runs/{measurement_run.get("run_id")}/card'
+            and page.launched[-1].startswith(
+                "data:text/html;charset=utf-8,"
             ),
             page.launched[-1] if page.launched else "",
         )
@@ -691,6 +705,20 @@ def main() -> int:
         "英文状态消息", i18n.t_dynamic("已记录，批次 X").startswith("Recorded"),
         i18n.t_dynamic("已记录，批次 X"),
     )
+    report.check(
+        "英文模式补全首次传代/方案/标签",
+        i18n.t("（无 / 首次传代）") == "(none / first passage)"
+        and i18n.t("方案") == "Plans"
+        and i18n.t("标签") == "Label",
+        f'{i18n.t("（无 / 首次传代）")} / {i18n.t("方案")} / {i18n.t("标签")}',
+    )
+    report.check(
+        "英文模式补全谱系/复核",
+        i18n.t("【当前】") == "Current: "
+        and i18n.t("统计复核通过") == "Statistical review passed"
+        and i18n.t("原始计数: ") == "Raw counts: ",
+        f'{i18n.t("【当前】")} / {i18n.t("统计复核通过")}',
+    )
     report.check("未翻译时回落原文", i18n.t("随便一句") == "随便一句")
     i18n.set_language("zh")
     report.check("可切回中文", i18n.t("传代计算") == "传代计算")
@@ -705,8 +733,9 @@ def main() -> int:
     )
     report.check(
         "窄屏提供顶部导航",
-        len(app.nav_mobile_buttons) == 2
-        and sorted(app.nav_mobile_buttons) == ["cellops", "tree"],
+        len(app.nav_mobile_buttons) == 5
+        and sorted(app.nav_mobile_buttons)
+        == ["cellops", "counts", "plans", "projects", "tree"],
         str(sorted(app.nav_mobile_buttons)),
     )
     report.check(
@@ -1005,10 +1034,172 @@ def main() -> int:
 
     # 6.11 一级「细胞操作」与二级标签
     report.check(
-        "一级导航是细胞操作+批次谱系",
-        sorted(app.nav_buttons) == ["cellops", "tree"],
-        str(sorted(app.nav_buttons)),
+        "一级导航含细胞操作/批次谱系/计数，另有项目入口",
+        sorted(app.nav_buttons)
+        == ["cellops", "counts", "plans", "projects", "tree"]
+        and len(app.nav_mobile.controls) == 5,
+        f"{sorted(app.nav_buttons)} / {len(app.nav_mobile.controls)}",
     )
+    app.switch_view("counts")
+    report.check(
+        "客户端基础计数视图可进入",
+        app.current_view == "counts" and app.nav_buttons["counts"].disabled is True,
+        app.current_view,
+    )
+    app.bc_raw_field.value = "2.4 2.5"
+    app.bc_date_field.value = "2026-12-31"
+    app.bc_sample_field.value = "Flet 客户端计数"
+    app.create_basic_count()
+    report.check(
+        "客户端可新建基础计数并看到目标列表",
+        bool(app.bc_current_count)
+        and app.bc_current_count.get("sample_name") == "Flet 客户端计数"
+        and len(app.bc_targets) >= 1,
+        f"{app.bc_current_count} / {len(app.bc_targets)} / {app.status_text.value}",
+    )
+    app.switch_view("projects")
+    report.check(
+        "客户端项目列表视图可进入",
+        app.current_view == "projects"
+        and app.nav_buttons["projects"].disabled is True
+        and len(app.projects) >= 1,
+        f"{app.current_view} / {len(getattr(app, 'projects', []))}",
+    )
+    if app.projects:
+        app.show_project_detail(int(app.projects[0]["project_id"]))
+        report.check(
+            "客户端可显示项目详情、组与方案入口",
+            bool(app.project_current)
+            and app.project_detail_view.visible is True
+            and len((app.project_current or {}).get("groups") or []) >= 1,
+            str((app.project_current or {}).get("project", {}).get("name")),
+        )
+    app.open_project_new_form()
+    app.pf_name.value = "Flet 项目表单"
+    app.pf_cell_line.value = "CHO"
+    app.pf_groups[0]["count"].value = "2"
+    app.pf_design_csv.value = (
+        "节点编号,细胞密度,DNA用量,mDNA:mPEI\n"
+        "1,2,0.5,1:1\n"
+        "2,6,1.5,1:5"
+    )
+    app.add_pf_plasmid(name="质粒C", target="第三", stock="1.2", ratio="2")
+    app.save_project_form()
+    report.check(
+        "客户端可新建项目（3 质粒）并进入详情",
+        bool(app.project_current)
+        and app.project_current.get("project", {}).get("name") == "Flet 项目表单"
+        and len(app.project_current.get("project", {}).get("plasmids") or []) == 3
+        and len(app.project_current.get("plans") or []) >= 1,
+        f"{app.project_current} / {app.status_text.value}",
+    )
+    if app.project_current:
+        new_project_id = int(app.project_current["project"]["project_id"])
+        app.open_project_edit_form(new_project_id)
+        app.pf_tolerance.value = "0.2"
+        app.save_project_form()
+        report.check(
+            "客户端可编辑项目密度容差",
+            bool(app.project_current)
+            and float(
+                app.project_current.get("project", {}).get("density_tolerance")
+                or 0
+            )
+            == 0.2,
+            str(app.status_text.value),
+        )
+    app.switch_view("plans")
+    report.check(
+        "客户端方案列表视图可进入",
+        app.current_view == "plans"
+        and app.nav_buttons["plans"].disabled is True
+        and len(app.plans) >= 1,
+        f"{app.current_view} / {len(getattr(app, 'plans', []))}",
+    )
+    app.show_plan_new_form()
+    app.pn_name.value = "Flet 新建方案"
+    app.pn_cell_line.value = "HEK293"
+    app.pn_csv_text.value = (
+        "condition_id,target_density_x1e6_per_ml,seeded_volume_ml,"
+        "medium_volume_ml,wells,complex_volume_ml,plasmid_name,"
+        "dna_ug_per_million_cells,dna_stock_ug_per_ul\n"
+        "N1,2,10,0,1,0.5,pA,0.5,1"
+    )
+    app.create_plan_form()
+    report.check(
+        "客户端可用 Flet 表单新建转染方案",
+        app.current_view == "plandetail"
+        and (app.plan_detail_data or {}).get("plan", {}).get("name")
+        == "Flet 新建方案"
+        and len(
+            (app.plan_detail_data or {}).get("plan", {}).get("conditions")
+            or []
+        )
+        == 1,
+        str(app.status_text.value),
+    )
+    density_plan = next(
+        (plan for plan in app.plans if plan.get("measured_density") is not None),
+        None,
+    )
+    if density_plan:
+        app.show_plan_detail(int(density_plan["plan_id"]))
+        report.check(
+            "客户端方案详情可显示条件与密度调整",
+            app.current_view == "plandetail"
+            and bool(app.plan_detail_data)
+            and len((app.plan_detail_data or {}).get("plan", {}).get("conditions") or []) >= 1
+            and len((app.plan_detail_data or {}).get("density", {}).get("groups") or []) >= 1,
+            str(app.status_text.value),
+        )
+        sheet_launch_before = len(page.launched)
+        app.open_plan_sheet(int(density_plan["plan_id"]))
+        report.check(
+            "客户端可生成 A4 操作表的打印 HTML",
+            len(page.launched) == sheet_launch_before + 1
+            and page.launched[-1].startswith("data:text/html;charset=utf-8,"),
+            str(page.launched[-1][:60]) if page.launched else "",
+        )
+    if density_plan:
+        app.show_process(int(density_plan["plan_id"]))
+        report.check(
+            "客户端过程追踪可显示读数与多次测量",
+            app.current_view == "process"
+            and bool(app.process_data)
+            and len((app.process_data or {}).get("plan", {}).get("conditions") or []) >= 1
+            and "process_rows" in (app.process_data or {}),
+            str(app.status_text.value),
+        )
+    untouched_plan = next(
+        (
+            plan
+            for plan in app.plans
+            if plan.get("project_id") == 2
+            and plan.get("measured_density") is None
+        ),
+        None,
+    )
+    if untouched_plan:
+        app.show_plan_detail(int(untouched_plan["plan_id"]))
+        app.pd_measured_field.value = "3.0"
+        app.save_plan_count()
+        groups = (app.plan_detail_data or {}).get("density", {}).get("groups") or []
+        app.confirm_plan_density_action(2.0)
+        recount_field = getattr(app, "pd_recount_fields", {}).get(2.0)
+        if recount_field is not None:
+            recount_field.value = "2.05"
+            app.recount_plan_density_action(2.0, recount_field)
+        groups_after = (
+            (app.plan_detail_data or {}).get("density", {}).get("groups") or []
+        )
+        report.check(
+            "客户端可录入计数并完成一次密度确认/复测",
+            len(groups) == 2
+            and len(groups_after) == 2
+            and len((app.plan_detail_data or {}).get("density", {}).get("logs") or [])
+            >= 2,
+            str(app.status_text.value),
+        )
     report.check(
         "细胞操作下有普通传代/生长实验/密度规划/转染用量",
         sorted(app.subview_buttons) == ["density", "growth", "passage", "transfection"],
@@ -1139,6 +1330,28 @@ def main() -> int:
                 (app.growth_detail.get("experiment") or {}).get("status") == "COMPLETED",
                 str(app.growth_detail.get("experiment")),
             )
+
+    # 6.14 基础计数带出到传代表单
+    query_app = client_main.SplitMateApp(QueryPage(), SplitMateApi(api_base()))
+    query_app.api.get_basic_count = lambda count_id: {
+        "ok": True,
+        "count": {
+            "count_id": int(count_id),
+            "raw_counts": [2.4, 2.5],
+            "measured_at": "2026-12-31",
+            "operator": "count-tester",
+            "batch_id": "",
+        },
+    }
+    query_app.apply_query_count()
+    report.check(
+        "基础计数可按 count_id 带出到传代表单",
+        query_app.current_view == "passage"
+        and query_app.counts_field.value == "2.4 2.5"
+        and query_app.date_field.value == "2026-12-31"
+        and "基础计数" in query_app.status_text.value,
+        f"{query_app.current_view} / {query_app.counts_field.value} / {query_app.status_text.value}",
+    )
 
     return report.summary()
 

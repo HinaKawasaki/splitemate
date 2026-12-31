@@ -94,6 +94,7 @@ def main() -> int:
         SPLITEMATE_CONFIG=str(config_path),
         SPLITEMATE_PENDING_DIR=str(workdir / "pending"),
         SPLITEMATE_TEST_API=base,
+        SPLITEMATE_API=base,
         PYTHONUNBUFFERED="1",
     )
 

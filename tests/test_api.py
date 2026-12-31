@@ -37,6 +37,27 @@ def main() -> int:
         data.get("label", {}).get("size_mm") == [20.0, 10.0],
         str(data.get("label")),
     )
+    api_root = requests.get(f"{base}/api", timeout=10)
+    api_root_data = api_root.json()
+    api_missing = requests.get(f"{base}/api/no-such-route", timeout=10)
+    report.check(
+        "API 根返回英文索引，未知接口返回英文错误",
+        api_root.status_code == 200
+        and api_root_data.get("ok") is True
+        and api_root_data.get("service") == "SplitMate API"
+        and "/api/health" in (api_root_data.get("endpoints") or [])
+        and api_missing.status_code == 404
+        and api_missing.json().get("error") == "Not found",
+    )
+    api_bad = requests.post(
+        f"{base}/api/transfection/plans", json={}, timeout=10
+    )
+    report.check(
+        "API 校验错误默认返回英文",
+        api_bad.status_code == 400
+        and api_bad.json().get("error") == "Invalid request",
+        api_bad.text[:120],
+    )
 
     # 2. 读工艺配置
     response = requests.get(f"{base}/api/config", params={"date": "2026-12-05"}, timeout=10)
@@ -1240,7 +1261,7 @@ def main() -> int:
     )
     report.check("未知记录读数 404", response.status_code == 404, str(response.status_code))
     response = requests.get(
-        f"{base}/api/transfection/runs/{tx_run['run_id']}/card", timeout=10
+        f"{base}/transfection/runs/{tx_run['run_id']}/card", timeout=10
     )
     report.check(
         "转染操作卡可打印",
@@ -1655,15 +1676,48 @@ def main() -> int:
     report.check("已记录方案不可再修改", response.status_code == 400, response.text[:120])
 
     # CHO 项目：新建项目、3 组批次号、首组方案、过程追踪与第 2 组生成
+    project_new_page = requests.get(f"{base}/projects/new", timeout=10)
+    report.check(
+        "项目表单使用可变长质粒列表",
+        project_new_page.status_code == 200
+        and "plasmid_name_0" in project_new_page.text
+        and "plasmid-template" in project_new_page.text
+        and "addPlasmidRow" in project_new_page.text
+        and "质粒组分（1..N）" in project_new_page.text
+        and "density_tolerance" in project_new_page.text,
+    )
     project_form = dict(project.project_form_defaults())
     project_form["design_csv"] = (
         "节点编号,细胞密度,DNA用量,mDNA:mPEI\n"
         "1,2,0.5,1:1\n"
         "2,6,1.5,1:5\n"
     )
-    project_form["group_1_count"] = "2"
-    project_form["group_2_count"] = "2"
-    project_form["group_3_count"] = "2"
+    project_form.update(
+        {
+            "name": "CHO 瞬转小试",
+            "cell_line": "CHO",
+            "vessel_type": "tube",
+            "vessel_label": "生物反应管",
+            "seeded_volume_ml": "10",
+            "medium_volume_ml": "0",
+            "complex_volume_ml": "0.5",
+            "complex_volume_mode": "per_tube_final",
+            "plasmid_a_name": "质粒A（轻链）",
+            "plasmid_a_target": "抗体轻链",
+            "plasmid_b_name": "质粒B（重链）",
+            "plasmid_b_target": "抗体重链",
+            "fixed_sop": project.DEFAULT_FIXED_SOP,
+            "group_1_date": "2026-12-31",
+            "group_1_prefix": "TF-20260101",
+            "group_1_count": "2",
+            "group_2_date": "2027-01-05",
+            "group_2_prefix": "TF20260108",
+            "group_2_count": "2",
+            "group_3_date": "2027-01-07",
+            "group_3_prefix": "TF20260115",
+            "group_3_count": "2",
+        }
+    )
     project_form["group_1_passage"] = "P12"
     project_form["group_1_media_lot"] = "M20261230"
     project_form["group_1_shaker"] = "S1"
@@ -1681,6 +1735,7 @@ def main() -> int:
         and "第 1 组" in project_response.text
         and "第 3 组" in project_response.text
         and "TF-20260101-1" in project_response.text
+        and "编辑" in project_list_page.text
         and 'href="http://127.0.0.1:8550/"' in project_list_page.text,
         project_response.url,
     )
@@ -1699,10 +1754,82 @@ def main() -> int:
         len(project_plans) == 1
         and project_plans[0].get("condition_count") == 2
         and project_plans[0].get("plasmid_count") == 4
+        and str(project_plans[0].get("name") or "").startswith("CHO")
         and project_plans[0].get("group_id") is not None,
         str(project_plans[:1]),
     )
     project_plan_id = project_plans[0]["plan_id"]
+    api_project_list = requests.get(f"{base}/api/projects", timeout=10)
+    api_project_detail = requests.get(
+        f"{base}/api/projects/{project_id}", timeout=10
+    )
+    api_project_plan = requests.post(
+        f"{base}/api/projects/{project_id}/groups/"
+        f"{project_plans[0]['group_id']}/plan",
+        timeout=20,
+    )
+    api_project_data = api_project_detail.json()
+    report.check(
+        "Flet 项目可走 JSON API 列表/详情/生成方案",
+        api_project_list.status_code == 200
+        and any(
+            int(item.get("project_id")) == project_id
+            for item in api_project_list.json().get("projects") or []
+        )
+        and api_project_detail.status_code == 200
+        and len(api_project_data.get("project", {}).get("plasmids") or []) == 2
+        and len(api_project_data.get("groups") or []) == 3
+        and len(api_project_data.get("design_rows") or []) == 2
+        and api_project_plan.status_code == 200
+        and int(api_project_plan.json().get("plan_id")) == project_plan_id,
+    )
+    api_project_defaults = requests.get(
+        f"{base}/api/projects/form-defaults", timeout=10
+    )
+    api_project_edit_form = requests.get(
+        f"{base}/api/projects/{project_id}/edit-form", timeout=10
+    )
+    report.check(
+        "Flet 项目新建/编辑表单可读取默认值与回显",
+        api_project_defaults.status_code == 200
+        and len(
+            api_project_defaults.json().get("form", {}).get("plasmids") or []
+        )
+        == 2
+        and api_project_edit_form.status_code == 200
+        and len(
+            api_project_edit_form.json().get("form", {}).get("plasmids") or []
+        )
+        == 2
+        and api_project_edit_form.json()
+        .get("form", {})
+        .get("name")
+        == "CHO 瞬转小试",
+    )
+    edit_page = requests.get(
+        f"{base}/projects/{project_id}/edit", timeout=10
+    )
+    edit_form = dict(project_form)
+    edit_form["dna_stock_a_ug_per_ul"] = "2.0"
+    edit_form["group_1_passage"] = "P13"
+    edit_response = requests.post(
+        f"{base}/projects/{project_id}/edit",
+        data=edit_form,
+        timeout=60,
+        allow_redirects=True,
+    )
+    report.check(
+        "未执行项目页面可编辑并重算首组方案",
+        edit_page.status_code == 200
+        and edit_page.text.count("保存并重新生成未执行方案") == 1
+        and edit_response.status_code == 200
+        and "项目已更新" in edit_response.text
+        and "P13" in edit_response.text,
+        f"get={edit_page.status_code} post={edit_response.status_code} "
+        f"label={edit_page.text.count('保存并重新生成未执行方案')} "
+        f"updated={'项目已更新' in edit_response.text} "
+        f"p13={'P13' in edit_response.text}",
+    )
     project_detail = requests.get(
         f"{base}/transfection/plans/{project_plan_id}", timeout=10
     )
@@ -1754,6 +1881,287 @@ def main() -> int:
         processed.status_code == 200
         and "过程读数已保存" in processed.text
         and "120.5" in processed.text,
+    )
+    measurements_page = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/measurements", timeout=10
+    )
+    measure_posts = []
+    for density in ("4.0", "4.2"):
+        measure_posts.append(
+            requests.post(
+                f"{base}/transfection/plans/{project_plan_id}/measurements",
+                data={
+                    "condition_id": "N01",
+                    "stage": "D1",
+                    "measured_at": "2026-12-31",
+                    "density": density,
+                    "viability": "97.5",
+                    "diameter": "12.5",
+                },
+                timeout=20,
+                allow_redirects=True,
+            )
+        )
+    measurements_after = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/measurements", timeout=10
+    )
+    report.check(
+        "过程多次测量页可保存同一天两组数据并显示汇总",
+        measurements_page.status_code == 200
+        and all(response.status_code == 200 for response in measure_posts)
+        and measurements_after.status_code == 200
+        and "共 2 条" in measurements_after.text
+        and "4.1" in measurements_after.text
+        and "CV%" in measurements_after.text,
+        f"page={measurements_page.status_code} "
+        f"posts={[r.status_code for r in measure_posts]} "
+        f"after={measurements_after.status_code} "
+        f"count2={'共 2 条' in measurements_after.text} "
+        f"mean={'4.1' in measurements_after.text} "
+        f"cv={'CV%' in measurements_after.text}",
+    )
+    counts_page = requests.get(f"{base}/counts", timeout=10)
+    count_create = requests.post(
+        f"{base}/counts",
+        data={
+            "raw_counts": "4.0 4.2",
+            "measured_at": "2026-12-31",
+            "sample_name": "API 基础计数",
+            "viability": "97.5",
+            "diameter": "12.5",
+        },
+        timeout=20,
+        allow_redirects=True,
+    )
+    count_match = re.search(r"/counts/(\d+)", count_create.url)
+    basic_count_id = int(count_match.group(1)) if count_match else None
+    count_detail = requests.get(
+        f"{base}/counts/{basic_count_id}", timeout=10
+    )
+    report.check(
+        "基础计数保存后可按路径搜索目标操作",
+        counts_page.status_code == 200
+        and count_create.status_code == 200
+        and basic_count_id is not None
+        and "基础计数已保存" in count_create.text
+        and "target-search" in count_detail.text
+        and "转染项目 / CHO 瞬转小试 / 第1组 / 1 / D1"
+        in count_detail.text
+        and "生长实验 / 生长对比测试 / 低血清" in count_detail.text,
+    )
+    process_import = requests.post(
+        f"{base}/counts/{basic_count_id}/import-process",
+        data={
+            "plan_id": project_plan_id,
+            "condition_id": "N01",
+            "stage": "D1",
+            "measured_at": "2026-12-31",
+        },
+        timeout=20,
+        allow_redirects=True,
+    )
+    measurements_imported = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/measurements", timeout=10
+    )
+    report.check(
+        "基础计数可导入转染过程某条件阶段",
+        process_import.status_code == 200
+        and "已导入转染过程测量" in process_import.text
+        and "共 3 条" in measurements_imported.text
+        and f"基础计数 #{basic_count_id}" in measurements_imported.text,
+    )
+    growth_import = requests.post(
+        f"{base}/counts/{basic_count_id}/import-growth",
+        data={
+            "experiment_id": growth_id,
+            "arm_id": arm_id_1,
+            "measured_at": "2026-12-31",
+        },
+        timeout=20,
+        allow_redirects=True,
+    )
+    report.check(
+        "基础计数可导入生长实验某瓶的某天",
+        growth_import.status_code == 200
+        and "已导入生长实验测量" in growth_import.text,
+    )
+    api_counts = requests.get(f"{base}/api/basic-counts", timeout=10)
+    api_targets = requests.get(
+        f"{base}/api/basic-counts/{basic_count_id}/targets", timeout=10
+    )
+    api_count_create = requests.post(
+        f"{base}/api/basic-counts",
+        json={
+            "raw_counts": "3.0 3.1",
+            "measured_at": "2026-12-31",
+            "sample_name": "API JSON 基础计数",
+        },
+        timeout=20,
+    )
+    report.check(
+        "Flet 基础计数可走 JSON API 列表/创建/目标",
+        api_counts.status_code == 200
+        and api_counts.json().get("count", 0) >= 1
+        and api_targets.status_code == 200
+        and len(api_targets.json().get("targets") or []) >= 1
+        and any(
+            item.get("kind") == "growth"
+            for item in api_targets.json().get("targets") or []
+        )
+        and api_count_create.status_code == 200
+        and api_count_create.json().get("count", {}).get("sample_name")
+        == "API JSON 基础计数",
+    )
+    api_count_id = int(api_count_create.json()["count"]["count_id"])
+    api_target_list = api_targets.json().get("targets") or []
+    api_growth_target = next(
+        item for item in api_target_list if item.get("kind") == "growth"
+    )
+    api_process_target = next(
+        item for item in api_target_list if item.get("kind") == "process"
+    )
+    api_json_growth = requests.post(
+        f"{base}/api/basic-counts/{api_count_id}/import-growth",
+        json={
+            "experiment_id": api_growth_target["experiment_id"],
+            "arm_id": api_growth_target["arm_id"],
+            "measured_at": "2027-01-02",
+        },
+        timeout=20,
+    )
+    api_json_process = requests.post(
+        f"{base}/api/basic-counts/{api_count_id}/import-process",
+        json={
+            "plan_id": api_process_target["plan_id"],
+            "condition_id": api_process_target["condition_id"],
+            "stage": api_process_target["stage"],
+            "measured_at": "2027-01-02",
+        },
+        timeout=20,
+    )
+    report.check(
+        "Flet 基础计数可走 JSON API 导入生长/转染过程",
+        api_json_growth.status_code == 200
+        and api_json_process.status_code == 200
+        and bool(api_json_growth.json().get("measurements"))
+        and bool(api_json_process.json().get("measurement")),
+    )
+    density_patch = requests.patch(
+        f"{base}/api/transfection/plans/{project_plan_id}",
+        json={"measured_density": 3.0},
+        timeout=20,
+    )
+    density_plan_page = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}", timeout=10
+    )
+    density_page = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/density", timeout=10
+    )
+    report.check(
+        "方案计数后弹出密度调整提示并按目标密度给方案",
+        density_patch.status_code == 200
+        and density_plan_page.status_code == 200
+        and "density-dialog" in density_plan_page.text
+        and "目标密度 2" in density_page.text
+        and "目标密度 6" in density_page.text
+        and "稀释" in density_page.text
+        and "浓缩" in density_page.text,
+    )
+    density_confirm = requests.post(
+        f"{base}/transfection/plans/{project_plan_id}/density/confirm",
+        data={"target_density": "2.0"},
+        timeout=20,
+        allow_redirects=True,
+    )
+    density_recount = requests.post(
+        f"{base}/transfection/plans/{project_plan_id}/density/recount",
+        data={"target_density": "2.0", "result_density": "2.05"},
+        timeout=20,
+        allow_redirects=True,
+    )
+    density_after = requests.get(
+        f"{base}/transfection/plans/{project_plan_id}/density", timeout=10
+    )
+    report.check(
+        "密度调整确认写日志，复测进入容差后结束该梯度循环",
+        density_confirm.status_code == 200
+        and "请复测" in density_confirm.text
+        and density_recount.status_code == 200
+        and "复测密度已保存" in density_recount.text
+        and "密度调整日志（共 2 条）" in density_after.text
+        and "目标密度 2" in density_after.text,
+    )
+    api_density = requests.get(
+        f"{base}/api/transfection/plans/{project_plan_id}/density", timeout=10
+    )
+    api_density_confirm = requests.post(
+        f"{base}/api/transfection/plans/{project_plan_id}/density/confirm",
+        json={"target_density": 6.0},
+        timeout=20,
+    )
+    api_density_recount = requests.post(
+        f"{base}/api/transfection/plans/{project_plan_id}/density/recount",
+        json={"target_density": 6.0, "result_density": 6.05},
+        timeout=20,
+    )
+    api_density_after = requests.get(
+        f"{base}/api/transfection/plans/{project_plan_id}/density", timeout=10
+    )
+    report.check(
+        "Flet 密度调整可走 JSON API：目标/确认/复测",
+        api_density.status_code == 200
+        and len(api_density.json().get("groups") or []) == 2
+        and api_density_confirm.status_code == 200
+        and api_density_recount.status_code == 200
+        and len(api_density_after.json().get("logs") or []) == 4
+        and all(
+            item.get("status") == "READY"
+            for item in api_density_after.json().get("groups") or []
+        ),
+    )
+    api_process = requests.get(
+        f"{base}/api/transfection/plans/{project_plan_id}/process", timeout=10
+    )
+    api_process_save = requests.post(
+        f"{base}/api/transfection/plans/{project_plan_id}/process",
+        json={
+            "condition_id": "N01",
+            "d1_density": "4.5",
+            "d1_viability": "96",
+            "d1_diameter": "13",
+            "d1_at": "2027-01-02",
+            "note": "Flet 过程 API",
+        },
+        timeout=20,
+    )
+    api_measurement_add = requests.post(
+        f"{base}/api/transfection/plans/{project_plan_id}/measurements",
+        json={
+            "condition_id": "N01",
+            "stage": "D1",
+            "measured_at": "2027-01-03",
+            "density": "4.8",
+            "viability": "97",
+        },
+        timeout=20,
+    )
+    api_measurement_id = (
+        api_measurement_add.json().get("measurement", {}).get("measurement_id")
+    )
+    api_measurement_delete = requests.delete(
+        f"{base}/api/transfection/plans/{project_plan_id}/measurements/"
+        f"{api_measurement_id}",
+        timeout=20,
+    )
+    report.check(
+        "Flet 过程追踪可走 JSON API：读数/多次测量/删除",
+        api_process.status_code == 200
+        and len(api_process.json().get("plan", {}).get("conditions") or []) >= 1
+        and api_process_save.status_code == 200
+        and len(api_process_save.json().get("rows") or []) == 1
+        and api_measurement_add.status_code == 200
+        and bool(api_measurement_id)
+        and api_measurement_delete.status_code == 200,
     )
     group_actions = re.findall(
         r'/projects/(\d+)/groups/(\d+)/plan', project_response.text
