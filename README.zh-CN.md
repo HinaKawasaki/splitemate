@@ -1,7 +1,10 @@
 # SplitMate
 
-A cell passage calculator and label printer for wet labs, covering cell counting, QC screening,
-passage formulation, label generation, and batch records.
+[![tests](https://github.com/HinaKawasaki/splitemate/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/HinaKawasaki/splitemate/actions/workflows/tests.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/HinaKawasaki/splitemate)](https://github.com/HinaKawasaki/splitemate/releases)
+
+**简体中文** | [English](README.md)
 
 SplitMate 是面向细胞培养实验室的传代计算与标签打印工具，覆盖细胞计数、数据可靠性判定、
 传代配方计算、标签生成与批次记录等流程。
@@ -151,7 +154,7 @@ Web 客户端运行于服务端，其连接的后端地址由服务端视角决�
 - 单独配置浏览器地址（移动端访问时，标签图片需使用局域网地址）
 - 地址按浏览器会话保存，也可通过 `?api=http://192.168.1.5:8010` 直接指定
 
-详情见 [docs/使用注意事项.md](docs/使用注意事项.md#提示后端未连接--扫描不到后端)。
+详情见 [docs/使用注意事项.md](docs/使用注意事项.md#提示后端未连接或无法扫描到后端)。
 
 > Web 客户端未提供身份验证，仅适用于可信内网环境。
 
@@ -242,6 +245,10 @@ deploy/          systemd 模板与安装脚本（用于长期运行）
 run_server.sh    启动服务端
 run_client.sh    启动客户端
 ```
+
+## 参与贡献
+
+欢迎参与贡献。开发环境配置、测试与提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 许可
 
