@@ -1,14 +1,14 @@
 # 密度规划算法接口文档
 
 > 本文回答两件事：
-> 1. 你的 `compute_target_density()` 收到的是什么类型、表示什么；
-> 2. 你应该返回什么类型，前端才能接住并显示。
+> 1. `compute_target_density()` 接收何种类型、表示什么；
+> 2. 应返回何种类型，前端才能接收并显示。
 >
 > 设计背景和页面行为见 [density-module.md](density-module.md)。
 
 ## 0. 一句话
 
-你的函数是 **`dict -> dict`**：
+该函数签名为 **`dict -> dict`**：
 
 ```python
 def compute_target_density(inputs: dict) -> dict:
@@ -18,7 +18,7 @@ def compute_target_density(inputs: dict) -> dict:
 - 返回一个 **Python dict**，Flask 用 `jsonify` 转成 JSON；
 - 前端（Flet）拿到的是 **JSON 对象**，按固定键名读取显示。
 
-你不需要解析 HTTP、不需要处理字符串输入、不需要自己拼 `ok` / `inputs` 这些外层字段。
+该函数无需解析 HTTP、处理字符串输入，也无需自行构造 `ok` / `inputs` 等外层字段。
 
 ## 1. 数据流
 
@@ -28,15 +28,15 @@ Flet 输入框（字符串）
       └─ api_client.plan_density()               JSON POST /api/density/plan
           └─ Flask app.py::density_plan()        读 JSON
               └─ density.normalize_inputs()      校验 + 单位统一 + 补默认
-                  └─ 你的 compute_target_density(inputs)   ← 你在这里
+                  └─ compute_target_density(inputs)   ← 在此实现
                       └─ 返回 dict
                   └─ density.merge_result()      补 inputs / 合并 warnings
               └─ jsonify(...)                    JSON 200
           └─ Flet _render_density_result()       按字段显示
 ```
 
-关键点：**前端传的是 JSON 数字/字符串；到了你的函数里，必填数值已经是 `float`，可选缺省是 `None`。**
-你不需要再 `float()` 一次（做了也无害）。
+关键点：**前端传入 JSON 数字/字符串；进入该函数时，必填数值已为 `float`，可选缺省为 `None`。**
+无需再次调用 `float()`（重复转换不影响结果）。
 
 ### HTTP 请求体（前端 → Flask）
 
@@ -62,7 +62,7 @@ Content-Type: application/json
   但推荐直接传 number。
 - 可选字段（`current_density` / `target_volume_ml` / `doubling_time_h`）
   可以省略、传 `null`，或传空字符串，归一化后都是 `None`。
-- 必填字段缺失、上下限倒序、非数字、≤0 都会在进入你的函数之前返回 400。
+- 必填字段缺失、上下限倒序、非数字、≤0 等情况，均会在调用该函数前返回 400。
 
 ## 2. 函数签名
 
@@ -82,7 +82,7 @@ def compute_target_density(inputs: dict) -> dict:
 
 返回 `dict` 是硬性要求；返回 `tuple`、dataclass、`None` 都会让接口返回 400。
 
-## 3. 输入：你的函数收到的 `inputs`
+## 3. 输入：`inputs` 的结构
 
 类型：`dict`。所有密度是 **×10⁶ cells/mL**，时间是 **小时**，体积是 **mL**。
 
@@ -102,13 +102,13 @@ def compute_target_density(inputs: dict) -> dict:
 
 说明：
 
-- `interval_days` 只在 HTTP 层接收，进来前已换算成 `hours_until_sampling`；你的函数**看不到** `interval_days`。
+- `interval_days` 仅在 HTTP 层接收，调用前已换算为 `hours_until_sampling`；该函数**不会收到** `interval_days`。
 - `purpose` 是 HTTP 层的 `use_case` 别名；归一化后只剩 `use_case`。
 - 可选字段没填时是 `None`，不是 `0`、不是 `""`。请用 `is None` 判断。
 - `warnings` 是输入层的提醒（例如实测密度高于对数期上限），不是错误；可以忽略，也可以参考。
 
 示例：前端填了 HEK293 / 转染 / 0.3–3.0 / 期望 2.5 / 3 天 / 实测 3.5 / V2 50，
-你的函数实际收到：
+该函数实际接收：
 
 ```python
 {
@@ -128,7 +128,7 @@ def compute_target_density(inputs: dict) -> dict:
 }
 ```
 
-## 4. 返回值：你的函数应该返回什么
+## 4. 返回值约定
 
 类型：`dict`。值必须是 **JSON 可序列化的 Python 内建类型**：
 `float`、`int`、`str`、`bool`、`list`、`None`。
@@ -212,7 +212,7 @@ Flet 页面（`client/main.py::_render_density_result`）拿到的是 **JSON 对
 **额外键会被原样传到前端，但当前页面不会显示。**
 如果要新增一个展示字段（比如 `lag_h`），需要同时改两处：
 
-1. `server/density.py` 返回它（`merge_result` 会透传，不用改）；
+1. `server/density.py` 返回该结构（`merge_result` 会透传，无需修改）；
 2. `client/main.py::_render_density_result` 加一行显示，并在这份文档里补字段说明。
 
 ## 6. 类型与序列化注意
@@ -253,7 +253,7 @@ def compute_target_density(inputs: dict) -> dict:
     hours = inputs["hours_until_sampling"]
     expected = inputs["expected_density"]
 
-    # 这里换成你的算法：从对数期范围推 Td、考虑滞后/密度抑制等
+    # 在此实现算法：由对数期范围推算 Td，并考虑滞后/密度抑制等因素
     if td is None:
         raise ValueError("缺少倍增时间 doubling_time_h，无法推算")
 
