@@ -86,6 +86,20 @@ def main() -> int:
     report.check("界面已挂载", len(page.controls) >= 3, f"{len(page.controls)} 个控件")
     report.check("启动即连上服务", "已连接" in app.status_text.value, app.status_text.value)
     report.check("批次下拉已填充", len(app.parent_dd.options) >= 2, f"{len(app.parent_dd.options)} 项")
+    report.check(
+        "全局主题与中文字体已加载",
+        app.page.theme is not None and bool(app.page.fonts),
+        str(getattr(app.page, "fonts", None)),
+    )
+    label_style = getattr(
+        getattr(app.page.theme, "input_decoration_theme", None), "label_style", None
+    )
+    report.check(
+        "输入框标签字体注册了拉丁 fallback（修复 ⁶ / µ 空白）",
+        bool(label_style)
+        and label_style.font_family_fallback == [client_main.UI_LATIN_FONT_FAMILY],
+        str(getattr(label_style, "font_family_fallback", None)),
+    )
 
     # 0. 密度规划视图：算法未接入时给出明确提示，输入仍被校验
     app.switch_view("density")
@@ -485,6 +499,7 @@ def main() -> int:
 
     # 2.5 手机上点了按钮要有可见变化：把结果滚进视野
     app.is_narrow = True
+    app.is_workbench_narrow = True
     app.passage_field.value = "4"  # 换一笔数据，避开连点去重
     page.scrolled.clear()
     app.do_record()
@@ -501,6 +516,7 @@ def main() -> int:
         str(page.scrolled[-1:]),
     )
     app.is_narrow = False
+    app.is_workbench_narrow = False
     page.scrolled.clear()
     app.do_calc()
     report.check("宽屏不滚动", not page.scrolled, str(page.scrolled))
@@ -739,19 +755,28 @@ def main() -> int:
         str(sorted(app.nav_mobile_buttons)),
     )
     report.check(
-        "窄屏结果与标签上下堆叠",
+        "窄屏结果区内部为结果卡片 + 标签卡片",
         len(app.results_section.controls) == 2
         and app.results_section.controls[0] is app.result_panel
         and app.results_section.controls[1] is app.label_panel,
         str(len(app.results_section.controls)),
     )
     report.check(
-        "窄屏输入框收缩到屏宽",
-        app.counts_field.width == 390 - 48,
+        "窄屏表单与结果上下堆叠",
+        len(app.passage_workbench.controls) == 2
+        and app.passage_workbench.controls[0] is app.passage_form
+        and app.passage_workbench.controls[1] is app.results_section,
+        str(len(app.passage_workbench.controls)),
+    )
+    report.check(
+        "窄屏输入框收缩到卡片内宽",
+        app.counts_field.width == 390 - 48 - 40,
         str(app.counts_field.width),
     )
     report.check(
-        "窄屏标签按钮整行", app.label_url_field.width == 390 - 48, str(app.label_url_field.width)
+        "窄屏标签地址随卡片收缩",
+        app.label_url_field.width == 390 - 48 - 40,
+        str(app.label_url_field.width),
     )
     report.check(
         "窄屏结果区按内容长高",
@@ -765,16 +790,16 @@ def main() -> int:
         f"nav_box={app.nav_box.visible} nav_mobile={app.nav_mobile.visible}",
     )
     report.check(
-        "宽屏结果与标签左右并列",
-        len(app.results_section.controls) == 1
-        and isinstance(app.results_section.controls[0], ft.Row),
-        str(type(app.results_section.controls[0]).__name__),
+        "宽屏表单与结果左右并排",
+        len(app.passage_workbench.controls) == 1
+        and isinstance(app.passage_workbench.controls[0], ft.Row),
+        str(type(app.passage_workbench.controls[0]).__name__),
     )
     report.check(
         "宽屏输入框恢复设计宽度", app.counts_field.width == 520, str(app.counts_field.width)
     )
     report.check(
-        "宽屏结果区恢复固定高度", app.result_column.height == 230, str(app.result_column.height)
+        "宽屏结果区高度随内容增长", app.result_column.height is None, str(app.result_column.height)
     )
 
     # 7. 父批次下拉刷新

@@ -57,6 +57,10 @@ DEFAULT_BASE_URL = os.environ.get("SPLITEMATE_API", "http://127.0.0.1:8010")
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 UI_FONT_FAMILY = "SplitMateCJK"
 UI_FONT_FILE = "fonts/NotoSansCJK-Subset.otf"
+# Noto Sans CJK 不带 ⁶、µ 这类拉丁符号，单独注册一份拉丁字体作为 fallback。
+# 只把这个字体作为 fallback，不改变中文主字体，避免英文/单位出现空白字形。
+UI_LATIN_FONT_FAMILY = "SplitMateLatin"
+UI_LATIN_FONT_FILE = "fonts/NotoSansLatin-Regular.ttf"
 
 # 高级设置里可编辑的工艺键（与 server/app.py 的 EDITABLE_CONFIG_KEYS 对应）
 CONFIG_FIELDS = (
@@ -110,9 +114,51 @@ RECORD_DEDUPE_SECONDS = 2.0
 # 并让「结果 / 标签预览」从左右并列改成上下堆叠。
 # 取 900 而不是 760：手机横屏常见 844，仍按窄屏处理更宽松。
 NARROW_BREAKPOINT = 900
-WIDE_NAV_WIDTH = 170
+WORKBENCH_BREAKPOINT = 1260
+WIDE_NAV_WIDTH = 208
+RESULT_COLUMN_WIDTH = 420
+FORM_MAX_WIDTH = 960
 # 页面 padding 12×2 + 内容区 padding 12×2，窄屏可用宽度 = 视口 - 48
 PAGE_CHROME_WIDTH = 48
+
+# 全局视觉 token。页面背景、卡片边框、主要/次要文字和强调色集中在这里，
+# 新增页面不要再随手写 #FAFAFA 之类的颜色。
+APP_BG = "#F5F7FA"
+SURFACE = "#FFFFFF"
+SURFACE_MUTED = "#F9FAFB"
+BORDER = "#E4E7EC"
+BORDER_STRONG = "#D0D5DD"
+TEXT = "#101828"
+TEXT_SECONDARY = "#475467"
+TEXT_MUTED = "#667085"
+PRIMARY = "#0F766E"
+PRIMARY_HOVER = "#115E59"
+PRIMARY_DARK = "#0B4F4A"
+PRIMARY_SOFT = "#E6F4F1"
+PRIMARY_CONTRAST = "#FFFFFF"
+SUCCESS = "#067647"
+WARNING = "#B54708"
+WARNING_BG = "#FFF7E6"
+ERROR = "#B42318"
+ERROR_BG = "#FEF3F2"
+
+
+def _state_style(**kwargs):
+    """构造带状态的 ButtonStyle；旧版 Flet 没有就返回 None。"""
+    if not hasattr(ft, "ButtonStyle") or not hasattr(ft, "ControlState"):
+        return None
+    return ft.ButtonStyle(**kwargs)
+
+
+def _base_text_style(**kwargs):
+    """统一字体，并给 ⁶、µ 等 CJK 字体缺字形的符号接上拉丁 fallback。"""
+    style = {"font_family": UI_FONT_FAMILY, "font_family_fallback": [UI_LATIN_FONT_FAMILY]}
+    style.update(kwargs)
+    return ft.TextStyle(**style)
+
+
+def _rounded(radius: int = 10):
+    return ft.RoundedRectangleBorder(radius=radius)
 
 
 def make_button(label: str, on_click=None, visible: bool = True):
@@ -161,6 +207,144 @@ def pad_hv(horizontal: int = 0, vertical: int = 0):
             except Exception:  # noqa: BLE001
                 continue
     return vertical or None
+
+
+def make_primary_button(label: str, on_click=None, visible: bool = True, icon=None):
+    """主操作：唯一的高对比按钮。"""
+    if hasattr(ft, "FilledButton"):
+        return ft.FilledButton(
+            content=label,
+            icon=icon,
+            on_click=on_click,
+            visible=visible,
+            height=44,
+            style=_state_style(
+                bgcolor={
+                    ft.ControlState.DEFAULT: PRIMARY,
+                    ft.ControlState.HOVERED: PRIMARY_HOVER,
+                    ft.ControlState.DISABLED: "#A7CFCB",
+                },
+                color={
+                    ft.ControlState.DEFAULT: PRIMARY_CONTRAST,
+                    ft.ControlState.DISABLED: "#FFFFFF",
+                },
+                elevation=0,
+                padding=pad_hv(horizontal=18, vertical=12),
+                shape=_rounded(10),
+                text_style=_base_text_style(weight=ft.FontWeight.W_600),
+            ),
+        )
+    return make_button(label, on_click=on_click, visible=visible)
+
+
+def make_tonal_button(label: str, on_click=None, visible: bool = True, icon=None):
+    """次操作：有底色但不抢主按钮。"""
+    if hasattr(ft, "FilledTonalButton"):
+        return ft.FilledTonalButton(
+            content=label,
+            icon=icon,
+            on_click=on_click,
+            visible=visible,
+            height=44,
+            style=_state_style(
+                bgcolor={
+                    ft.ControlState.DEFAULT: "#EEF4F8",
+                    ft.ControlState.HOVERED: "#E1ECF3",
+                    ft.ControlState.DISABLED: "#F2F4F7",
+                },
+                color={
+                    ft.ControlState.DEFAULT: TEXT,
+                    ft.ControlState.DISABLED: "#98A2B3",
+                },
+                elevation=0,
+                padding=pad_hv(horizontal=16, vertical=12),
+                shape=_rounded(10),
+                text_style=_base_text_style(),
+            ),
+        )
+    return make_button(label, on_click=on_click, visible=visible)
+
+
+def make_ghost_button(label: str, on_click=None, visible: bool = True, icon=None):
+    """文字型次操作。"""
+    if hasattr(ft, "TextButton"):
+        return ft.TextButton(
+            content=label,
+            icon=icon,
+            on_click=on_click,
+            visible=visible,
+            height=44,
+            style=_state_style(
+                color={
+                    ft.ControlState.DEFAULT: PRIMARY,
+                    ft.ControlState.HOVERED: PRIMARY_HOVER,
+                    ft.ControlState.DISABLED: "#98A2B3",
+                },
+                overlay_color=PRIMARY_SOFT,
+                padding=pad_hv(horizontal=12, vertical=10),
+                shape=_rounded(10),
+                text_style=_base_text_style(),
+            ),
+        )
+    return make_button(label, on_click=on_click, visible=visible)
+
+
+def make_nav_button(label: str, icon, on_click=None):
+    """宽屏侧栏 / 窄屏导航共用：选中态由 disabled 状态承载（见 switch_view）。"""
+    return ft.TextButton(
+        content=label,
+        icon=icon,
+        on_click=on_click,
+        height=44,
+        style=_state_style(
+            color={
+                ft.ControlState.DEFAULT: TEXT_SECONDARY,
+                ft.ControlState.HOVERED: TEXT,
+                ft.ControlState.DISABLED: PRIMARY_DARK,
+            },
+            bgcolor={
+                ft.ControlState.DEFAULT: "transparent",
+                ft.ControlState.HOVERED: "#F2F4F7",
+                ft.ControlState.DISABLED: PRIMARY_SOFT,
+            },
+            icon_color={
+                ft.ControlState.DEFAULT: TEXT_MUTED,
+                ft.ControlState.HOVERED: TEXT,
+                ft.ControlState.DISABLED: PRIMARY,
+            },
+            elevation=0,
+            overlay_color="transparent",
+            padding=pad_hv(horizontal=12, vertical=10),
+            shape=_rounded(10),
+            text_style=_base_text_style(),
+        ),
+    )
+
+
+def make_tab_button(label: str, on_click=None):
+    """「普通传代 / 生长实验 / …」的紧凑分段页签。"""
+    return ft.TextButton(
+        content=label,
+        on_click=on_click,
+        height=38,
+        style=_state_style(
+            color={
+                ft.ControlState.DEFAULT: TEXT_SECONDARY,
+                ft.ControlState.HOVERED: TEXT,
+                ft.ControlState.DISABLED: PRIMARY_DARK,
+            },
+            bgcolor={
+                ft.ControlState.DEFAULT: "transparent",
+                ft.ControlState.HOVERED: "#FFFFFF",
+                ft.ControlState.DISABLED: "#FFFFFF",
+            },
+            elevation=0,
+            overlay_color="transparent",
+            padding=pad_hv(horizontal=16, vertical=8),
+            shape=_rounded(8),
+            text_style=_base_text_style(),
+        ),
+    )
 
 
 def fmt_number(value) -> str:
@@ -401,7 +585,8 @@ class SplitMateApp:
         # 这解决了网页版自动探测不到后端时「整个界面无处可点」的死局。
         self.conn_pill = ft.Container(
             content=ft.Text("● " + t("检测中"), size=12, color="#616161"),
-            bgcolor="#F0F0F0",
+            bgcolor="#F2F4F7",
+            border=ft.Border.all(1, BORDER),
             padding=pad_hv(horizontal=10, vertical=5),
             border_radius=20,
             on_click=self.open_connection_dialog,
@@ -416,7 +601,13 @@ class SplitMateApp:
             bgcolor="#FFEBEE",
             visible=False,
         )
-        self.status_text = ft.Text(value="就绪", size=12)
+        self.status_text = ft.Text(
+            value="就绪",
+            size=12,
+            color=TEXT_MUTED,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
 
         self.cell_line_field = ft.TextField(
             label=t("细胞系"), value="", width=180, hint_text="如 CELL_LINE_X"
@@ -427,13 +618,19 @@ class SplitMateApp:
         )
         self.volume_field = ft.TextField(label=t("目标体积 V2 (mL)"), value="50", width=170)
         self.counts_field = ft.TextField(
-            label=t("计数结果（空格或逗号分隔，单位 10⁶ cells/mL）"),
+            label=t("计数结果（×10⁶ cells/mL）"),
             value="",
             multiline=True,
             min_lines=1,
             max_lines=3,
             width=520,
             hint_text=t("如 2.50 2.60 2.45"),
+            helper=ft.Text(
+                t("空格或逗号分隔，例如 2.50 2.60 2.45"),
+                size=11,
+                color=TEXT_MUTED,
+            ),
+            helper_max_lines=2,
         )
         self.multi_bottle_check = ft.Checkbox(
             label=t("一次分装多瓶"), value=False, on_change=self.toggle_multi_bottle
@@ -444,16 +641,16 @@ class SplitMateApp:
             t("添加一瓶"), on_click=self.add_bottle_row, visible=False
         )
         self.density_field = ft.TextField(
-            label=t("目标密度 C2（留空则用工艺表）"), value="", width=260, hint_text=t("留空=按工艺表")
+            label=t("目标密度 C2"), value="", width=260, hint_text=t("留空=按工艺表")
         )
         self.operator_field = ft.TextField(label=t("操作人"), value="", width=150)
         self.note_field = ft.TextField(label=t("备注"), value="", width=250)
         self.mix_field = ft.TextField(
-            label=t("配比文本（留空自动生成）"), value="", width=260, hint_text=t("如 30.4+19.6")
+            label=t("配比文本"), value="", width=260, hint_text=t("留空自动生成")
         )
         self.additive_field = ft.TextField(label=t("添加物"), value="", width=180)
         self.culture_type_field = ft.TextField(
-            label=t("培养类型（填进编号的 {type}）"), value="", width=220
+            label=t("培养类型"), value="", width=220, hint_text=t("填进编号的 {type}")
         )
 
         # 「密度规划」视图：细胞用途 → 目标密度。
@@ -631,8 +828,9 @@ class SplitMateApp:
         self.tx_defaults_loaded = False
 
         self.parent_dd = ft.Dropdown(
-            label=t("父批次（先选这个，会自动带出细胞系与代次）"),
+            label=t("父批次"),
             width=360,
+            hint_text=t("先选这个，会自动带出细胞系与代次"),
             options=[ft.dropdown.Option(key="", text=t("（无 / 首次传代）"))],
             value="",
         )
@@ -642,7 +840,7 @@ class SplitMateApp:
         self.verdict_banner = ft.Container(
             content=ft.Text("", size=12),
             padding=10,
-            border_radius=8,
+            border_radius=10,
             visible=False,
         )
         self.close_parent_check = ft.Checkbox(
@@ -774,7 +972,7 @@ class SplitMateApp:
         self.tree_graph = ft.Column(spacing=2, scroll=ft.ScrollMode.AUTO)
         self.tree_rendered_ids: list[str] = []
         self.status_note = ft.TextField(label=t("状态备注（可选）"), width=220)
-        self.result_column = ft.Column(spacing=4, scroll=ft.ScrollMode.AUTO, height=230)
+        self.result_column = ft.Column(spacing=8)
         self.label_image = ft.Image(src="", width=340, visible=False)
         # 图片是浏览器去后端取的（跨源）：地址填错或服务端没带 CORS 头时，
         # 原来只会留一块空白，看起来跟「没生成」一模一样。给一块可读的提示。
@@ -791,19 +989,21 @@ class SplitMateApp:
             label=t("标签地址（可复制到浏览器打印）"), value="", read_only=True, width=360, text_size=11
         )
         self.output_label_rows = ft.Column([], spacing=4)
-        self.force_button = make_button(
-            "仍要记录（强制）", on_click=lambda e: self.do_record(force=True), visible=False
+        self.force_button = make_ghost_button(
+            t("仍要记录（强制）"), on_click=lambda e: self.do_record(force=True), visible=False
         )
-        self.record_button = make_button(
-            t("生成标签并记录"), on_click=lambda e: self.do_record()
+        self.record_button = make_primary_button(
+            t("生成标签并记录"),
+            on_click=lambda e: self.do_record(),
+            icon=ft.Icons.CHECK_CIRCLE_OUTLINE,
         )
 
         # 按钮下方的即时反馈。顶部状态栏在页首，手机上点按钮时早就滚出屏幕了：
         # 点完屏幕一动不动，用户就会说「按钮没反应」，其实记录已经写进去了。
         self.action_status = ft.Container(
             content=ft.Text("", size=12),
-            padding=pad_hv(horizontal=10, vertical=6),
-            border_radius=6,
+            padding=pad_hv(horizontal=12, vertical=9),
+            border_radius=10,
             bgcolor="#ECEFF1",
             visible=False,
         )
@@ -2829,41 +3029,230 @@ class SplitMateApp:
             return
         self.page.update()
 
-    def _build_layout(self) -> None:
-        font_path = os.path.join(ASSETS_DIR, UI_FONT_FILE)
-        if os.path.exists(font_path):
-            safe_set(self.page, "fonts", {UI_FONT_FAMILY: UI_FONT_FILE})
+    # ---------------- 视觉基础 ----------------
+
+    def _apply_theme(self) -> None:
+        """全局主题：统一字体、颜色、输入框和按钮，后续页面自动跟随。"""
+        if not (
+            os.path.exists(os.path.join(ASSETS_DIR, UI_FONT_FILE))
+            and os.path.exists(os.path.join(ASSETS_DIR, UI_LATIN_FONT_FILE))
+        ):
+            return
+        safe_set(
+            self.page,
+            "fonts",
+            {
+                UI_FONT_FAMILY: UI_FONT_FILE,
+                UI_LATIN_FONT_FAMILY: UI_LATIN_FONT_FILE,
+            },
+        )
+        safe_set(self.page, "theme_mode", ft.ThemeMode.LIGHT)
+
+        style_names = (
+            "body_large",
+            "body_medium",
+            "body_small",
+            "display_large",
+            "display_medium",
+            "display_small",
+            "headline_large",
+            "headline_medium",
+            "headline_small",
+            "label_large",
+            "label_medium",
+            "label_small",
+            "title_large",
+            "title_medium",
+            "title_small",
+        )
+        try:
+            text_theme = ft.TextTheme(
+                **{name: _base_text_style() for name in style_names}
+            )
+            self.page.theme = ft.Theme(
+                use_material3=True,
+                font_family=UI_FONT_FAMILY,
+                visual_density=ft.VisualDensity.COMPACT,
+                color_scheme=ft.ColorScheme(
+                    primary=PRIMARY,
+                    on_primary=PRIMARY_CONTRAST,
+                    primary_container=PRIMARY_SOFT,
+                    on_primary_container=PRIMARY_DARK,
+                    surface=SURFACE,
+                    on_surface=TEXT,
+                    on_surface_variant=TEXT_SECONDARY,
+                    outline=BORDER_STRONG,
+                    outline_variant=BORDER,
+                    error=ERROR,
+                    on_error="#FFFFFF",
+                ),
+                scaffold_bgcolor=APP_BG,
+                card_bgcolor=SURFACE,
+                divider_color=BORDER,
+                text_theme=text_theme,
+                primary_text_theme=text_theme,
+                input_decoration_theme=ft.InputDecorationTheme(
+                    border=ft.OutlineInputBorder(
+                        side=ft.BorderSide(1, BORDER),
+                        border_radius=10,
+                    ),
+                    label_style=_base_text_style(color=TEXT_SECONDARY),
+                    floating_label_style=_base_text_style(color=PRIMARY, size=12),
+                    hint_style=_base_text_style(color=TEXT_MUTED, size=12),
+                    helper_style=_base_text_style(color=TEXT_MUTED, size=11),
+                    error_style=_base_text_style(color=ERROR, size=11),
+                    content_padding=pad_hv(horizontal=12, vertical=10),
+                    dense=True,
+                ),
+                button_theme=ft.ButtonTheme(
+                    style=ft.ButtonStyle(
+                        elevation=0,
+                        shape=_rounded(10),
+                        text_style=_base_text_style(),
+                    )
+                ),
+                text_button_theme=ft.TextButtonTheme(
+                    style=ft.ButtonStyle(
+                        shape=_rounded(8),
+                        text_style=_base_text_style(),
+                    )
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - 主题 API 跨版本可能有差异
+            print(f"[splitmate] 主题初始化失败，退回基础主题：{exc}", file=sys.stderr)
             try:
                 self.page.theme = ft.Theme(font_family=UI_FONT_FAMILY)
-            except Exception:  # noqa: BLE001 - 主题 API 跨版本可能有差异
+            except Exception:  # noqa: BLE001
                 pass
 
+    def _section_card(self, step: str, title: str, subtitle: str, controls: list):
+        """表单分区卡片。step 只是视觉编号，不参与业务逻辑。"""
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            ft.Container(
+                                content=ft.Text(
+                                    step, size=11, weight="bold", color=PRIMARY
+                                ),
+                                width=30,
+                                height=30,
+                                alignment=ft.Alignment.CENTER,
+                                bgcolor=PRIMARY_SOFT,
+                                border_radius=9,
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Text(title, size=15, weight="bold", color=TEXT),
+                                    ft.Text(subtitle, size=12, color=TEXT_MUTED),
+                                ],
+                                spacing=1,
+                                expand=True,
+                            ),
+                        ],
+                        spacing=12,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Divider(height=1, color=BORDER),
+                    *controls,
+                ],
+                spacing=14,
+            ),
+            padding=20,
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=16,
+        )
+
+    def _panel_title(self, icon, label: str):
+        return ft.Row(
+            [
+                ft.Container(
+                    content=ft.Icon(icon, size=16, color=PRIMARY),
+                    width=30,
+                    height=30,
+                    alignment=ft.Alignment.CENTER,
+                    bgcolor=PRIMARY_SOFT,
+                    border_radius=9,
+                ),
+                ft.Text(label, size=15, weight="bold", color=TEXT),
+            ],
+            spacing=10,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+    def _panel_card(self, icon, title: str, controls: list):
+        return ft.Container(
+            content=ft.Column(
+                [
+                    self._panel_title(icon, title),
+                    ft.Divider(height=1, color=BORDER),
+                    *controls,
+                ],
+                spacing=14,
+            ),
+            padding=20,
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=16,
+        )
+
+    def _empty_state(self, icon, title: str, hint: str):
+        return ft.Container(
+            content=ft.Column(
+                [
+                    ft.Icon(icon, size=28, color="#98A2B3"),
+                    ft.Text(title, size=13, weight="bold", color=TEXT_SECONDARY),
+                    ft.Text(
+                        hint,
+                        size=12,
+                        color=TEXT_MUTED,
+                        text_align=ft.TextAlign.CENTER,
+                    ),
+                ],
+                spacing=6,
+                horizontal_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+            alignment=ft.Alignment.CENTER,
+            padding=ft.Padding.symmetric(horizontal=18, vertical=26),
+            bgcolor=SURFACE_MUTED,
+            border=ft.Border.all(1, "#EEF0F3"),
+            border_radius=12,
+        )
+
+    def _build_layout(self) -> None:
+        self._apply_theme()
+
         safe_set(self.page, "title", "SplitMate")
-        safe_set(self.page, "padding", 12)
+        safe_set(self.page, "padding", 0)
         safe_set(self.page, "scroll", ft.ScrollMode.AUTO)
+        safe_set(self.page, "bgcolor", APP_BG)
 
         # 两套导航共用同一份状态：宽屏用左侧栏，窄屏（手机）把它折成内容上方的一行按钮。
         # 一个 Flet 控件只能挂在一个父控件里，所以这里建两份、状态同步（见 switch_view）。
         self.nav_buttons: dict = {}
         self.nav_mobile_buttons: dict = {}
-        nav_column = ft.Column(spacing=6)
-        mobile_nav_row = ft.Row([], spacing=4, wrap=True)
-        for key, label in (
-            ("cellops", "细胞操作"),
-            ("tree", "批次谱系"),
-            ("counts", "计数"),
-            ("projects", "项目"),
-            ("plans", "方案"),
+        nav_column = ft.Column(spacing=2)
+        mobile_nav_row = ft.Row(
+            [], spacing=4, wrap=True, margin=ft.Margin.symmetric(horizontal=16, vertical=8)
+        )
+        for key, label, icon in (
+            ("cellops", "细胞操作", ft.Icons.BIOTECH_OUTLINED),
+            ("tree", "批次谱系", ft.Icons.ACCOUNT_TREE_OUTLINED),
+            ("counts", "计数", ft.Icons.CALCULATE_OUTLINED),
+            ("projects", "项目", ft.Icons.FOLDER_OPEN_OUTLINED),
+            ("plans", "方案", ft.Icons.DESCRIPTION_OUTLINED),
         ):
             if key == "cellops":
                 handler = lambda e: self.switch_view(self.current_subview or "passage")
             else:
                 handler = lambda e, k=key: self.switch_view(k)
-            button = make_button(t(label), on_click=handler)
+            button = make_nav_button(t(label), icon, on_click=handler)
             self.nav_buttons[key] = button
             nav_column.controls.append(button)
 
-            mirror = make_button(t(label), on_click=handler)
+            mirror = make_nav_button(t(label), icon, on_click=handler)
             self.nav_mobile_buttons[key] = mirror
             mobile_nav_row.controls.append(mirror)
 
@@ -2875,7 +3264,7 @@ class SplitMateApp:
             ("density", "密度规划"),
             ("transfection", "转染用量"),
         ):
-            self.subview_buttons[key] = make_button(
+            self.subview_buttons[key] = make_tab_button(
                 t(label), on_click=(lambda e, k=key: self.switch_view(k))
             )
         self.subviews = {
@@ -2885,24 +3274,38 @@ class SplitMateApp:
             "transfection": ft.Column(self._transfection_controls(), spacing=8),
         }
         self.cellops_content = ft.Container(content=self.subviews["passage"])
-        self.cellops_tabs = ft.Row(list(self.subview_buttons.values()), spacing=8, wrap=True)
+        self.cellops_tabs = ft.Row(
+            list(self.subview_buttons.values()), spacing=4, wrap=True
+        )
+        self.cellops_tabs_host = ft.Container(
+            content=self.cellops_tabs,
+            padding=4,
+            bgcolor="#EDF1F5",
+            border_radius=12,
+        )
         self.plan_detail_view = ft.Column([], spacing=8)
         self.plan_new_view = ft.Column(self._plan_new_controls(), spacing=8)
         self.process_view = ft.Column([], spacing=8)
 
         self.views = {
-            "cellops": ft.Column([self.cellops_tabs, self.cellops_content], spacing=8),
-            "tree": ft.Column(self._tree_controls(), spacing=8),
-            "counts": ft.Column(self._count_controls(), spacing=8),
-            "projects": ft.Column(self._project_controls(), spacing=8),
-            "plans": ft.Column(self._plan_list_controls(), spacing=8),
+            "cellops": ft.Column(
+                [self.cellops_tabs_host, self.cellops_content], spacing=16
+            ),
+            "tree": ft.Column(self._tree_controls(), spacing=12),
+            "counts": ft.Column(self._count_controls(), spacing=12),
+            "projects": ft.Column(self._project_controls(), spacing=12),
+            "plans": ft.Column(self._plan_list_controls(), spacing=12),
             "plandetail": self.plan_detail_view,
             "plannew": self.plan_new_view,
             "process": self.process_view,
-            "settings": ft.Column(self._settings_controls(), spacing=8),
-            "review": ft.Column(self._review_controls(), spacing=8),
+            "settings": ft.Column(self._settings_controls(), spacing=12),
+            "review": ft.Column(self._review_controls(), spacing=12),
         }
-        self.content = ft.Container(content=self.views["cellops"], expand=True, padding=12)
+        self.content = ft.Container(
+            content=self.views["cellops"],
+            expand=True,
+            padding=ft.Padding.symmetric(horizontal=24, vertical=24),
+        )
         self.current_view = "passage"
         self.nav_buttons["cellops"].disabled = True
         self.nav_mobile_buttons["cellops"].disabled = True
@@ -2911,54 +3314,112 @@ class SplitMateApp:
         self.nav_box = ft.Container(
             content=ft.Column(
                 [
-                    ft.Text(t("SplitMate"), size=15, weight="bold"),
-                    ft.Divider(height=8),
+                    ft.Text(t("工作台"), size=11, weight="bold", color=TEXT_MUTED),
+                    ft.Container(height=6),
                     nav_column,
                 ],
-                spacing=6,
+                spacing=2,
             ),
-            width=WIDE_NAV_WIDTH,
-            bgcolor="#F4F4F6",
-            padding=10,
-            border_radius=10,
+            width=WIDE_NAV_WIDTH - 20,
+            bgcolor=SURFACE,
+            margin=ft.Margin.only(left=10, right=10, top=16, bottom=16),
+            padding=ft.Padding.symmetric(horizontal=12, vertical=18),
+            border=ft.Border.all(1, BORDER),
+            border_radius=16,
         )
         # 窄屏时显示的一行导航（默认隐藏，_apply_layout 按宽度切换）
         self.nav_mobile = mobile_nav_row
         self.nav_mobile.visible = False
 
-        # 注意：这里不能用 Row(wrap=True) —— flet 1.x 里 wrap 与 expand 子控件同时出现时
-        # 整行会被渲染成一块灰色占位（整页都跟着白屏），所以顶栏保持单行，
-        # 状态消息单独占一行，窄屏也不会挤爆。
-        self.page.add(
-            ft.Row(
+        language_button = make_ghost_button(
+            "EN" if i18n.get_language() == "zh" else "中文",
+            on_click=self.toggle_language,
+        )
+        self.topbar = ft.Container(
+            content=ft.Row(
                 [
-                    ft.Text(t("SplitMate"), size=20, weight="bold"),
-                    ft.Container(expand=True),
+                    ft.Row(
+                        [
+                            ft.Container(
+                                content=ft.Icon(
+                                    ft.Icons.SCIENCE_OUTLINED, size=18, color=PRIMARY
+                                ),
+                                width=34,
+                                height=34,
+                                alignment=ft.Alignment.CENTER,
+                                bgcolor=PRIMARY_SOFT,
+                                border_radius=10,
+                            ),
+                            ft.Column(
+                                [
+                                    ft.Text(
+                                        "SplitMate",
+                                        size=18,
+                                        weight="bold",
+                                        color=TEXT,
+                                    ),
+                                    ft.Text(
+                                        t("细胞培养工作台"),
+                                        size=10,
+                                        color=TEXT_MUTED,
+                                    ),
+                                ],
+                                spacing=0,
+                            ),
+                        ],
+                        spacing=10,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    ft.Container(
+                        content=self.status_text,
+                        expand=True,
+                        alignment=ft.Alignment.CENTER_LEFT,
+                    ),
                     self.conn_pill,
-                    make_button(
-                        "EN" if i18n.get_language() == "zh" else "中文",
-                        on_click=self.toggle_language,
+                    language_button,
+                    ft.IconButton(
+                        icon=ft.Icons.FACT_CHECK_OUTLINED,
+                        tooltip=t("数据复核"),
+                        icon_color=TEXT_SECONDARY,
+                        on_click=self.open_review,
+                    ),
+                    ft.IconButton(
+                        icon=ft.Icons.SETTINGS_OUTLINED,
+                        tooltip=t("高级设置"),
+                        icon_color=TEXT_SECONDARY,
+                        on_click=self.open_settings,
                     ),
                 ],
+                spacing=6,
                 vertical_alignment=ft.CrossAxisAlignment.CENTER,
             ),
-            self.status_text,
-            ft.Divider(height=8),
+            padding=ft.Padding.symmetric(horizontal=20, vertical=12),
+            bgcolor=SURFACE,
+        )
+
+        self.page.add(
+            self.topbar,
+            ft.Divider(height=1, thickness=1, color=BORDER),
             self.conn_banner,
             self.nav_mobile,
             ft.Row(
                 [self.nav_box, self.content],
                 expand=True,
+                spacing=0,
                 vertical_alignment=ft.CrossAxisAlignment.START,
             ),
         )
 
         # 记住控件设计时的宽度，窄屏按可用宽度收缩，宽屏再还原
         self.is_narrow: bool | None = None
+        self.is_workbench_narrow: bool | None = None
         self._last_layout_width = 0.0
         self._collect_width_prefs()
+        self._last_viewport_height = 0.0
         safe_set(self.page, "on_resize", self._on_page_resize)
-        self._apply_layout(getattr(self.page, "width", None))
+        self._apply_layout(
+            getattr(self.page, "width", None), getattr(self.page, "height", None)
+        )
 
     # ---------------- 响应式布局 ----------------
 
@@ -2989,21 +3450,29 @@ class SplitMateApp:
             visit(view)
         for view in self.subviews.values():
             visit(view)
+        # 传代工作台的内容在第一次 _apply_layout 之前还没有挂到 passage_workbench，
+        # 这里单独收一遍，否则计数框的 520px 宽度不会被记录，手机上就缩不下来。
+        for view in (
+            getattr(self, "passage_form", None),
+            getattr(self, "results_section", None),
+        ):
+            visit(view)
         visit(self.nav_box)
 
     def _on_page_resize(self, event) -> None:
         """浏览器窗口缩放 / 手机横竖屏切换时重排。"""
         width = getattr(event, "width", None) or getattr(self.page, "width", None)
+        height = getattr(event, "height", None) or getattr(self.page, "height", None)
         try:
-            self._apply_layout(width)
+            self._apply_layout(width, height)
         except Exception as exc:  # noqa: BLE001 - 排版失败不应该把整个界面打断
             print(f"[layout] 重排失败：{exc}", file=sys.stderr)
 
-    def _apply_layout(self, width=None) -> None:
+    def _apply_layout(self, width=None, height=None) -> None:
         """按视口宽度切换布局。
 
-        宽屏：左侧导航栏 +「结果 / 标签预览」左右并列。
-        窄屏：导航折成顶部一行按钮，两栏上下堆叠，输入框收缩到屏宽。
+        宽屏：左侧导航栏，内容区是「表单 + 结果/标签」并排的工作台。
+        窄屏：导航折成顶部一行，表单和结果上下堆叠，输入框收缩到屏宽。
         """
         try:
             width = float(width if width is not None else getattr(self.page, "width", 0) or 0)
@@ -3013,24 +3482,36 @@ class SplitMateApp:
             width = self._last_layout_width or 1200.0
 
         narrow = width < NARROW_BREAKPOINT
-        mode_changed = narrow != self.is_narrow
+        workbench_narrow = width < WORKBENCH_BREAKPOINT
+        nav_changed = narrow != self.is_narrow
         self.is_narrow = narrow
+        self.is_workbench_narrow = workbench_narrow
         self._last_layout_width = width
-        avail = max(240.0, width - PAGE_CHROME_WIDTH)
+        try:
+            viewport_height = float(
+                height if height is not None else getattr(self.page, "height", 0) or 0
+            )
+        except (TypeError, ValueError):
+            viewport_height = 0.0
+        if viewport_height > 0:
+            self._last_viewport_height = viewport_height
 
-        if mode_changed:
+        # 导航是悬浮卡片，随页面滚动一起移出视野，避免留下空白侧栏。
+        self.nav_box.height = None
+
+        # 侧栏可见时内容区要扣掉导航宽度；侧栏折成顶部导航时只扣页面边距。
+        avail = max(
+            240.0,
+            width - PAGE_CHROME_WIDTH - (0 if narrow else WIDE_NAV_WIDTH),
+        )
+
+        if nav_changed:
             self.nav_box.visible = not narrow
             self.nav_mobile.visible = narrow
-            if narrow:
-                self.results_section.controls = [self.result_panel, self.label_panel]
-            else:
-                self.results_section.controls = [
-                    ft.Row(
-                        [self.result_panel, self.label_panel],
-                        spacing=16,
-                        vertical_alignment=ft.CrossAxisAlignment.START,
-                    )
-                ]
+            self.topbar.padding = ft.Padding.symmetric(
+                horizontal=12 if narrow else 20, vertical=12
+            )
+            self.topbar.content.spacing = 4 if narrow else 6
             active_top = (
                 "cellops"
                 if self.current_view in self.subviews
@@ -3046,98 +3527,209 @@ class SplitMateApp:
         for control, preferred in self._width_prefs.values():
             control.width = min(preferred, avail) if narrow else preferred
 
+        # 传代工作台：宽屏并排，窄屏堆叠。结果列宽固定，表单吃掉剩余空间。
+        if workbench_narrow:
+            self.passage_form.width = avail
+            self.results_section.width = avail
+            self.passage_workbench.controls = [self.passage_form, self.results_section]
+        else:
+            form_width = max(
+                560.0,
+                min(FORM_MAX_WIDTH, avail - RESULT_COLUMN_WIDTH - 24.0),
+            )
+            self.passage_form.width = form_width
+            self.results_section.width = RESULT_COLUMN_WIDTH
+            self.passage_workbench.controls = [
+                ft.Row(
+                    [self.passage_form, self.results_section],
+                    spacing=24,
+                    alignment=ft.MainAxisAlignment.START,
+                    vertical_alignment=ft.CrossAxisAlignment.START,
+                )
+            ]
+
+        self.result_panel.width = self.results_section.width
+        self.label_panel.width = self.results_section.width
+        self.label_image.width = min(340.0, self.results_section.width - 40.0)
+        self.label_url_field.width = max(160.0, self.results_section.width - 40.0)
+        self.result_column.height = None
+
+        if workbench_narrow:
+            # 手机/窄屏下卡片内边距是 20×2，输入框跟着卡片内宽走，避免横向溢出。
+            form_inner = max(200.0, avail - 40.0)
+            for field in (
+                self.parent_dd,
+                self.cell_line_field,
+                self.passage_field,
+                self.date_field,
+                self.volume_field,
+                self.counts_field,
+                self.density_field,
+                self.mix_field,
+                self.additive_field,
+                self.culture_type_field,
+                self.operator_field,
+                self.note_field,
+            ):
+                field.width = form_inner
+
         if narrow:
-            # 传到手机上：结果与标签各占一整行，标签图不超出屏宽
-            self.result_panel.width = avail
-            self.label_panel.width = avail
-            self.label_image.width = min(340.0, avail)
-            self.label_url_field.width = avail
-            # 手机上让结果区按内容自然长高，别留一块 230px 的空白
-            self.result_column.height = None
             self.plan_result_column.height = None
             self.tx_result_column.height = None
         else:
-            inner = max(320.0, width - 24 - WIDE_NAV_WIDTH - 10 - 24)
-            label_w = max(240.0, min(380.0, inner * 0.36))
-            result_w = max(260.0, inner - label_w - 16.0)
-            self.result_panel.width = result_w
-            self.label_panel.width = label_w
-            self.label_image.width = max(120.0, min(340.0, label_w - 16.0))
-            self.label_url_field.width = max(160.0, label_w - 24.0)
-            self.result_column.height = 230
             self.plan_result_column.height = 220
             self.tx_result_column.height = 300
 
         if os.environ.get("SPLITEMATE_DEBUG_LAYOUT"):
             print(
                 f"[layout] {time.strftime('%H:%M:%S')} w={width:.0f} "
-                f"page.width={getattr(self.page, 'width', None)} narrow={narrow}",
+                f"page.width={getattr(self.page, 'width', None)} "
+                f"narrow={narrow} workbench_narrow={workbench_narrow}",
                 flush=True,
             )
         self.page.update()
 
     def _passage_controls(self) -> list:
-        """传代计算视图的控件（顺序即界面顺序）。"""
+        """传代计算视图：左侧分区表单，右侧独立的结果与标签栏。"""
         self.single_bottle_row = ft.Row(
             [self.density_field, self.mix_field, self.additive_field, self.culture_type_field],
             wrap=True,
+            spacing=12,
         )
-        return [
-            ft.Row(
+
+        source_card = self._section_card(
+            "01",
+            t("批次与目标"),
+            t("先选父批次，系统会自动带出细胞系与代次；首次传代可留空。"),
+            [
+                ft.Row([self.parent_dd], wrap=True),
+                ft.Row(
+                    [
+                        self.cell_line_field,
+                        self.passage_field,
+                        self.date_field,
+                        self.volume_field,
+                    ],
+                    wrap=True,
+                    spacing=12,
+                ),
+            ],
+        )
+        count_card = self._section_card(
+            "02",
+            t("计数"),
+            t("空格或逗号分隔，系统按 RD / CV 判定这次计数是否可用。"),
+            [ft.Row([self.counts_field], wrap=True)],
+        )
+        bottle_card = self._section_card(
+            "03",
+            t("分装与培养"),
+            t("默认按单瓶计算；需要一次分装多瓶时勾选下方选项。"),
+            [
+                ft.Row(
+                    [self.multi_bottle_check, self.add_bottle_button],
+                    wrap=True,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                ),
+                self.single_bottle_row,
+                self.bottles_column,
+            ],
+        )
+        record_card = self._section_card(
+            "04",
+            t("记录信息"),
+            t("这些信息会写进批次记录；备注和操作人可留空。"),
+            [
+                ft.Row([self.operator_field, self.note_field], wrap=True, spacing=12),
+                self.close_parent_check,
+            ],
+        )
+
+        action_row = ft.Row(
+            [
+                self.record_button,
+                make_tonal_button(
+                    t("计算配方"),
+                    on_click=self.do_calc,
+                    icon=ft.Icons.CALCULATE_OUTLINED,
+                ),
+                make_ghost_button(t("预览批次号"), on_click=self.preview_batch_id),
+                self.force_button,
+            ],
+            wrap=True,
+            spacing=8,
+            vertical_alignment=ft.CrossAxisAlignment.CENTER,
+        )
+
+        self.passage_form = ft.Container(
+            content=ft.Column(
                 [
-                    ft.Text(t("传代计算"), size=16, weight="bold"),
-                    ft.Container(expand=True),
-                    make_button(t("数据复核"), on_click=self.open_review),
-                    make_button(t("⚙ 设置"), on_click=self.open_settings),
-                ]
-            ),
-            ft.Row([self.parent_dd], wrap=True),
-            ft.Row(
-                [self.cell_line_field, self.passage_field, self.date_field, self.volume_field],
-                wrap=True,
-            ),
-            self.counts_field,
-            ft.Row([self.multi_bottle_check, self.add_bottle_button], wrap=True),
-            self.single_bottle_row,
-            self.bottles_column,
-            ft.Row([self.operator_field, self.note_field], wrap=True),
-            ft.Row(
-                [
-                    make_button(t("计算配方"), on_click=self.do_calc),
-                    make_button(t("预览批次号"), on_click=self.preview_batch_id),
-                    self.record_button,
-                    self.close_parent_check,
-                    self.force_button,
+                    source_card,
+                    count_card,
+                    bottle_card,
+                    record_card,
+                    action_row,
+                    self.action_status,
                 ],
-                wrap=True,
+                spacing=16,
             ),
-            self.action_status,
-            ft.Divider(height=8),
-            self.verdict_banner,
-            self._results_section(),
-        ]
+            width=FORM_MAX_WIDTH,
+        )
+        header = ft.Column(
+            [
+                ft.Text(t("传代计算"), size=26, weight="bold", color=TEXT),
+                ft.Text(
+                    t("选批次、填计数，计算配方并生成标签。结果会显示在右侧。"),
+                    size=13,
+                    color=TEXT_MUTED,
+                ),
+            ],
+            spacing=4,
+        )
+
+        self._results_section()
+        self.passage_workbench = ft.Column([], spacing=16)
+        return [header, self.passage_workbench]
 
     def _results_section(self):
-        """「结果 + 标签预览」区。
-
-        宽屏左右并列，窄屏上下堆叠（由 _apply_layout 切换），
-        否则手机上 600 + 380 的两栏会被裁掉右半边的标签按钮。
-        """
-        self.result_panel = ft.Column(
-            [ft.Text(t("结果"), size=14, weight="bold"), self.result_column],
-            width=600,
+        """「结果 + 标签预览」右侧栏；宽屏同屏展示，窄屏堆到表单下方。"""
+        self.result_empty = self._empty_state(
+            ft.Icons.INSIGHTS_OUTLINED,
+            t("等待计算结果"),
+            t("填好左侧的批次和计数后，点击「计算配方」，这里会显示 QC 结论和传代配方。"),
         )
-        self.label_panel = ft.Column(
+        self.result_panel = self._panel_card(
+            ft.Icons.QUERY_STATS,
+            t("结果"),
+            [self.verdict_banner, self.result_empty, self.result_column],
+        )
+
+        self.label_empty = self._empty_state(
+            ft.Icons.LABEL_OUTLINE,
+            t("暂无标签"),
+            t("生成标签并记录后，这里会显示 20 × 10 mm 标签预览和下载地址。"),
+        )
+        self.download_label_button = make_tonal_button(
+            t("下载 / 打印标签"),
+            on_click=self.download_label,
+            icon=ft.Icons.PRINT_OUTLINED,
+        )
+        self.download_label_button.disabled = True
+        self.label_url_field.visible = False
+        self.label_panel = self._panel_card(
+            ft.Icons.LABEL_OUTLINE,
+            t("标签预览"),
             [
-                ft.Text(t("标签预览"), size=14, weight="bold"),
+                self.label_empty,
                 self.label_image,
-                make_button(t("下载 / 打印标签"), on_click=self.download_label),
+                self.download_label_button,
                 self.label_url_field,
                 self.output_label_rows,
             ],
-            width=380,
         )
-        self.results_section = ft.Column([], spacing=8)
+        self.results_section = ft.Column(
+            [self.result_panel, self.label_panel], spacing=14
+        )
         return self.results_section
 
     def _density_controls(self) -> list:
@@ -4255,7 +4847,10 @@ class SplitMateApp:
         用户只能说「没反应」，而记录其实已经写进去了（刷新之后才看得到）。
         宽屏不会触发，避免桌面端平白滚动一下。
         """
-        if not getattr(self, "is_narrow", False):
+        if not (
+            getattr(self, "is_workbench_narrow", False)
+            or getattr(self, "is_narrow", False)
+        ):
             return
         runner = getattr(self.page, "run_task", None)
         scroll_to = getattr(self.page, "scroll_to", None)
@@ -4310,6 +4905,7 @@ class SplitMateApp:
         pill = getattr(self, "conn_pill", None)
         if pill is not None:
             pill.bgcolor = bg
+            pill.border = ft.Border.all(1, "#D7EBDC" if reachable else "#E4E7EC")
             pill.content = ft.Text("● " + t(label), size=12, color=fg)
 
         banner = getattr(self, "conn_banner", None)
@@ -4380,10 +4976,15 @@ class SplitMateApp:
 
     def _after_connected(self, info: dict) -> None:
         self._sync_connection_ui(True)
+        size_mm = (info.get("label") or {}).get("size_mm")
+        if isinstance(size_mm, (list, tuple)) and len(size_mm) >= 2:
+            label_size = f"{size_mm[0]:g} × {size_mm[1]:g} mm"
+        else:
+            label_size = f"{size_mm} mm"
         self.set_status(
             f'{t("已连接")} v{info.get("version")} · '
             f'{t("批次")} {info.get("db_batches")} · '
-            f'{t("标签")} {info.get("label", {}).get("size_mm")} mm'
+            f'{t("标签")} {label_size}'
         )
         self.refresh_batches()
 
@@ -4640,6 +5241,7 @@ class SplitMateApp:
     def render(self, data: dict) -> None:
         self.result_column.controls.clear()
         self.output_label_rows.controls.clear()
+        self.result_empty.visible = False
 
         reliability = data.get("reliability") or {}
         metrics = reliability.get("metrics") or {}
@@ -4728,11 +5330,17 @@ class SplitMateApp:
             self.state["filename"] = label["filename"]
             url = self.api.label_preview_url(label["filename"])
             self.label_url_field.value = self.api.label_url(label["filename"], download=True)
+            self.label_url_field.visible = True
+            self.download_label_button.disabled = False
+            self.label_empty.visible = False
             # 加时间戳绕过图片缓存
             self.label_image.src = f"{url}?t={int(time.time())}"
             self.label_image.visible = True
         else:
             self.label_image.visible = False
+            self.label_url_field.visible = False
+            self.download_label_button.disabled = True
+            self.label_empty.visible = True
         if len(outputs) > 1:
             for output in outputs:
                 label_info = output.get("label") or {}

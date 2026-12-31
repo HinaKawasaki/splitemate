@@ -73,6 +73,24 @@ EN: dict[str, str] = {
     "YYYY-MM-DD": "YYYY-MM-DD",
     # 导航与标题
     "传代计算": "Passage",
+    "工作台": "Workspace",
+    "细胞培养工作台": "Cell culture workspace",
+    "批次与目标": "Batch & target",
+    "分装与培养": "Split & culture",
+    "记录信息": "Record info",
+    "选批次、填计数，计算配方并生成标签。结果会显示在右侧。": (
+        "Pick a batch, enter counts, calculate and generate the label. "
+        "Results appear on the right."
+    ),
+    "等待计算结果": "Waiting for calculation",
+    "暂无标签": "No label yet",
+    "填好左侧的批次和计数后，点击「计算配方」，这里会显示 QC 结论和传代配方。": (
+        "Fill in the batch and counts on the left, then click Calculate to see "
+        "QC and the passage recipe here."
+    ),
+    "生成标签并记录后，这里会显示 20 × 10 mm 标签预览和下载地址。": (
+        "Generate a label and record to see the 20 × 10 mm preview and download URL here."
+    ),
     "批次谱系": "Lineage",
     "高级设置": "Settings",
     "⚙ 设置": "⚙ Settings",
@@ -80,15 +98,39 @@ EN: dict[str, str] = {
     "SplitMate": "SplitMate",
     # 传代输入
     "父批次（先选这个，会自动带出细胞系与代次）": "Parent batch (pick first — fills cell line & passage)",
+    "父批次": "Parent batch",
+    "先选这个，会自动带出细胞系与代次": (
+        "Pick this first; cell line and passage fill automatically"
+    ),
+    "先选父批次，系统会自动带出细胞系与代次；首次传代可留空。": (
+        "Pick a parent batch to fill cell line and passage; leave blank for a first passage."
+    ),
     "细胞系": "Cell line",
     "传代代次": "Passage no.",
     "操作日期": "Date",
     "目标体积 V2 (mL)": "Target volume V2 (mL)",
     "计数结果（空格或逗号分隔，单位 10⁶ cells/mL）": "Counts (space/comma separated, ×10⁶ cells/mL)",
+    "计数结果（×10⁶ cells/mL）": "Counts (×10⁶ cells/mL)",
+    "空格或逗号分隔，例如 2.50 2.60 2.45": (
+        "Separate with spaces or commas, e.g. 2.50 2.60 2.45"
+    ),
+    "空格或逗号分隔，系统按 RD / CV 判定这次计数是否可用。": (
+        "Separate with spaces or commas; RD / CV are checked automatically."
+    ),
+    "目标密度 C2": "Target density C2",
     "目标密度 C2（留空则用工艺表）": "Target density C2 (blank = protocol)",
+    "配比文本": "Mix text",
+    "留空自动生成": "Blank = auto-generate",
     "配比文本（留空自动生成）": "Mix text (blank = auto)",
     "添加物": "Additive",
     "培养类型（填进编号的 {type}）": "Culture type (fills {type})",
+    "填进编号的 {type}": "Fills {type} in the batch ID",
+    "默认按单瓶计算；需要一次分装多瓶时勾选下方选项。": (
+        "Single bottle by default; tick the option below to split into several bottles."
+    ),
+    "这些信息会写进批次记录；备注和操作人可留空。": (
+        "These fields are saved with the batch; operator and note are optional."
+    ),
     "操作人": "Operator",
     "备注": "Note",
     "计算配方": "Calculate",
