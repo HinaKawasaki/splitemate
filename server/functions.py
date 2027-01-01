@@ -25,6 +25,74 @@ WEEKDAY_NAMES = ("周一", "周二", "周三", "周四", "周五", "周六", "�
 
 DEFAULT_CI_HALFWIDTH = 0.15
 
+
+def configured_passage_weekdays(config: dict | None) -> list[int]:
+    """返回工艺表中显式配置了 C2 的星期（1=周一 … 7=周日）。"""
+    cfg = config or {}
+    days = []
+    for index in range(1, 8):
+        if str(cfg.get(f"seeding.c2.{index}", "") or "").strip():
+            days.append(index)
+    return days
+
+
+def next_passage_day(after: datetime.date, config: dict | None) -> datetime.date | None:
+    """从某天之后找下一个配置了接种密度的传代日。
+
+    批次是在传代当天生成的，因此严格从次日开始找；这与设置页
+    「生效预览：下次传代」使用同一套星期表语义。
+    """
+    if isinstance(after, datetime.datetime):
+        after = after.date()
+    for offset in range(1, 8):
+        candidate = after + datetime.timedelta(days=offset)
+        if str((config or {}).get(f"seeding.c2.{candidate.isoweekday()}", "") or "").strip():
+            return candidate
+    return None
+
+
+def due_passages(
+    batches: list[dict],
+    config: dict | None,
+    on_date: datetime.date | None = None,
+) -> list[dict]:
+    """筛出「今天」需要传代的 ACTIVE 批次。
+
+    只使用已有信息：批次的创建日期 + 工艺表中的 C2 星期。没有配置任何
+    C2 星期时返回空列表，不制造一个武断的默认间隔；只显示传代日恰好是
+    今天的批次，避免历史未处理批次把提醒变成一张永久清单。
+    """
+    today = on_date or datetime.date.today()
+    if isinstance(today, datetime.datetime):
+        today = today.date()
+    schedule = configured_passage_weekdays(config)
+    if not schedule:
+        return []
+
+    due: list[dict] = []
+    for batch in batches:
+        if str(batch.get("status") or "").upper() != "ACTIVE":
+            continue
+        raw_created = str(batch.get("created_at") or "")[:10]
+        try:
+            created = datetime.date.fromisoformat(raw_created)
+        except ValueError:
+            continue
+        due_date = next_passage_day(created, config)
+        if due_date is None or due_date != today:
+            continue
+        item = dict(batch)
+        item.update(
+            {
+                "due_date": due_date.isoformat(),
+                "age_days": max(0, (today - created).days),
+                "overdue_days": 0,
+            }
+        )
+        due.append(item)
+    due.sort(key=lambda item: (item["due_date"], item.get("batch_id") or ""))
+    return due
+
 # 双侧 95% t 分位表（df=1..30）。df>30 用近似式，精度足够给实验员看。
 _T_CRIT_95 = {
     1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,

@@ -80,7 +80,12 @@ Detailed design and usage documents under `docs/` are currently written in Chine
 - **Automatic label fitting**: the font size is reduced automatically for long batch numbers, preventing
   clipping.
 - **Batch lineage**: actions and batches are recorded using an action-and-edge model; SPLIT, MERGE, and
-  TRANSFECT share the same data model (currently used for passage and transfection records).
+  TRANSFECT share the same data model (currently used for passage and transfection records). Clicking a
+  node selects it and shows its passage record; the status actions apply to the selected batch.
+- **Passage reminders**: active batches due today are shown beside the lineage graph. The due date is the
+  next passage day (the first weekday with a configured C2 value) after the batch was created. Each
+  reminder can mark the batch as consumed, discarded, contaminated, dead, or frozen (X), or open the
+  passage form with that batch preselected as the parent (V).
 - **Cell-use-based target density planning**: supports planning C2 from the logarithmic growth range,
   desired density, and passage interval. The page and API are available; the algorithm has not yet been
   connected. See [docs/density-api.md](docs/density-api.md) and
@@ -213,6 +218,7 @@ configuration. The server must listen on `0.0.0.0`.
 | GET | `/api/health` | Health check |
 | GET/POST | `/api/config` | Read/update process parameters (response includes effective preview `preview`) |
 | GET | `/api/batches`, `/api/batches/<id>` | Batch list/detail (including lineage and action history) |
+| GET | `/api/passages/due` | Active batches due today, derived from the configured C2 weekdays |
 | POST | `/api/passage/calc` | Calculate only; does not write to the database; with `bottles`, returns per-bottle formulations |
 | POST | `/api/passage` | Calculate, record, and generate labels; Warning/Error counts are staged for review; `review_session_key` writes a statistical review record; `bottles` enables multi-bottle splitting |
 | GET | `/api/pending` | List failed count attempts staged in `/tmp` |

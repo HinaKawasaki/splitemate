@@ -140,6 +140,82 @@ def main() -> int:
             str(missing_preview),
         )
 
+        # 传代提醒：按 C2 星期表找「下一个传代日」，只提醒当天到期的 ACTIVE 批次
+        passage_cfg = {"seeding.c2.1": "0.5", "seeding.c2.5": "0.3"}
+        report.check(
+            "传代日只取显式配置的星期",
+            functions.configured_passage_weekdays(passage_cfg) == [1, 5],
+            str(functions.configured_passage_weekdays(passage_cfg)),
+        )
+        report.check(
+            "周一之后的传代日是周五",
+            functions.next_passage_day(dt.date(2026, 12, 28), passage_cfg)
+            == dt.date(2027, 1, 1),
+            str(functions.next_passage_day(dt.date(2026, 12, 28), passage_cfg)),
+        )
+        report.check(
+            "周五之后的下一个传代日是周一",
+            functions.next_passage_day(dt.date(2027, 1, 1), passage_cfg)
+            == dt.date(2027, 1, 4),
+            str(functions.next_passage_day(dt.date(2027, 1, 1), passage_cfg)),
+        )
+        reminder_batches = [
+            {
+                "batch_id": "A",
+                "cell_line": "HEK293",
+                "status": "ACTIVE",
+                "created_at": "2026-12-28T10:00:00",
+            },
+            {
+                "batch_id": "B",
+                "cell_line": "CHO",
+                "status": "ACTIVE",
+                "created_at": "2026-12-31T10:00:00",
+            },
+            {
+                "batch_id": "C",
+                "cell_line": "HEK293",
+                "status": "ACTIVE",
+                "created_at": "2027-01-01T10:00:00",
+            },
+            {
+                "batch_id": "D",
+                "cell_line": "HEK293",
+                "status": "CONSUMED",
+                "created_at": "2026-12-28T10:00:00",
+            },
+        ]
+        due_today = functions.due_passages(
+            reminder_batches, passage_cfg, on_date=dt.date(2027, 1, 1)
+        )
+        report.check(
+            "只提醒当天到期的 ACTIVE 批次",
+            [item["batch_id"] for item in due_today] == ["A", "B"],
+            str([item["batch_id"] for item in due_today]),
+        )
+        report.check(
+            "待传代批次带出细胞系与已培养天数",
+            due_today[0]["cell_line"] == "HEK293"
+            and due_today[0]["age_days"] == 4
+            and due_today[0]["due_date"] == "2027-01-01",
+            str(due_today[0]),
+        )
+        report.check(
+            "次日不再重复提醒昨日到期批次",
+            functions.due_passages(
+                reminder_batches, passage_cfg, on_date=dt.date(2027, 1, 2)
+            )
+            == [],
+            str(functions.due_passages(
+                reminder_batches, passage_cfg, on_date=dt.date(2027, 1, 2)
+            )),
+        )
+        report.check(
+            "没有配置传代日时不产生提醒",
+            functions.due_passages(reminder_batches, {}, on_date=dt.date(2027, 1, 1))
+            == [],
+        )
+
         # 可靠度判定
         good = [2.50, 2.60, 2.45, 2.55]
         bad = [2.0, 3.0, 1.5, 3.5]

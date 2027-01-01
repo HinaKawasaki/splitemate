@@ -851,6 +851,57 @@ PREFIX_EN: dict[str, str] = {
     "请至少填写一瓶的计数值": "Enter counts for at least one vessel",
     "已添加瓶：": "Vessel added: ",
     "生长实验状态已改为 ": "Growth experiment status changed to ",
+    # 批次谱系 / 传代提醒
+    "传代提醒": "Passage reminders",
+    "批次谱系图": "Lineage graph",
+    "今日没有待传代批次": "No batches due today",
+    "有批次到达工艺表中的传代日时，会在这里列出。": (
+        "Batches reaching a scheduled passage day are listed here."
+    ),
+    "按工艺表中的 C2 星期推算传代日。": (
+        "Passage days are derived from the configured C2 weekday schedule."
+    ),
+    "未配置传代日：请在高级设置里填写 C2 星期。": (
+        "No passage days configured: set C2 weekdays in Settings."
+    ),
+    "读取传代提醒失败：": "Failed to load passage reminders: ",
+    "读取批次失败：": "Failed to load batch: ",
+    "当前操作批次：未选择": "Selected batch: none",
+    "当前操作批次：": "Selected batch: ",
+    "传代日：": "Passage days: ",
+    "批待传代": "due",
+    "今日": "Today",
+    "已超期 ": "Overdue ",
+    "已培养 ": "In culture ",
+    " 天": " d",
+    "传代日 ": "Passage date ",
+    "V 去传代": "V - Passage",
+    "X 标记": "X - Mark",
+    "标记批次 ": "Mark batch ",
+    "选择新的批次状态：": "Choose a new batch status:",
+    "已带入父批次 ": "Parent batch loaded: ",
+    "周一": "Mon",
+    "周二": "Tue",
+    "周三": "Wed",
+    "周四": "Thu",
+    "周五": "Fri",
+    "周六": "Sat",
+    "周日": "Sun",
+    # 基础计数 / 紧凑字段
+    "原始计数（×10⁶ cells/mL）": "Raw counts (×10⁶ cells/mL)",
+    "空格或逗号分隔，例如 2.45 2.50 2.40 2.48": (
+        "Separate with spaces or commas, e.g. 2.45 2.50 2.40 2.48"
+    ),
+    "活率 %": "Viability %",
+    "直径 µm": "Diameter µm",
+    "计划天数": "Planned days",
+    "细胞代次": "Cell passage",
+    "样本次序号": "Sample no.",
+
+    "平均密度 ": "Mean density ",
+    "目标体积 V2=": "Target volume V2=",
+    "补加培养基 ": "Medium added ",
+
 }
 
 

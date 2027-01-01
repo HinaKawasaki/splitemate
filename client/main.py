@@ -896,7 +896,7 @@ class SplitMateApp:
             label=t("开始时间"), value=datetime.datetime.now().isoformat(timespec="seconds"),
             width=200, hint_text="YYYY-MM-DDTHH:MM:SS",
         )
-        self.growth_planned_field = ft.TextField(label=t("计划天数（可空）"), width=110)
+        self.growth_planned_field = ft.TextField(label=t("计划天数"), width=110)
         self.growth_note_field = ft.TextField(label=t("备注"), width=240)
         self.growth_experiment_dd = ft.Dropdown(
             label=t("选择生长实验"),
@@ -963,6 +963,15 @@ class SplitMateApp:
         self.tree_detail = ft.Text(
             value="单击树上的节点，查看那次传代的原始数据", size=11, selectable=True
         )
+        self.tree_selected_batch = ""
+        self.tree_root_batch = ""
+        self.tree_nodes: dict = {}
+        self.tree_node_cards: dict = {}
+        self.tree_due_batches: list = []
+        self.tree_passage_weekdays: list[int] = []
+        self.tree_selected_text = ft.Text(
+            value=t("当前操作批次：未选择"), size=12, color=TEXT_SECONDARY
+        )
         self.depth_dd = ft.Dropdown(
             label=t("显示层数"),
             width=120,
@@ -1014,13 +1023,19 @@ class SplitMateApp:
 
     def _count_controls(self):
         self.bc_raw_field = ft.TextField(
-            label=t("原始计数（空格/逗号分隔，10⁶ cells/mL）"),
+            label=t("原始计数（×10⁶ cells/mL）"),
             value="",
             multiline=True,
             min_lines=1,
             max_lines=2,
             width=360,
             hint_text=t("如 2.45 2.50 2.40 2.48"),
+            helper=ft.Text(
+                t("空格或逗号分隔，例如 2.45 2.50 2.40 2.48"),
+                size=11,
+                color=TEXT_MUTED,
+            ),
+            helper_max_lines=2,
         )
         self.bc_date_field = ft.TextField(
             label=t("计数日期"), value=datetime.date.today().isoformat(), width=140
@@ -1038,10 +1053,10 @@ class SplitMateApp:
             label=t("样品名（可选）"), value="", width=200
         )
         self.bc_viability_field = ft.TextField(
-            label=t("活率 %（可选）"), value="", width=130
+            label=t("活率 %"), value="", width=130
         )
         self.bc_diameter_field = ft.TextField(
-            label=t("直径 µm（可选）"), value="", width=130
+            label=t("直径 µm"), value="", width=130
         )
         self.bc_operator_field = ft.TextField(label=t("操作人"), value="", width=140)
         self.bc_note_field = ft.TextField(label=t("备注"), value="", width=220)
@@ -1645,7 +1660,7 @@ class SplitMateApp:
             date = ft.TextField(label=t("计划日期"), width=140)
             prefix = ft.TextField(label=t("批次前缀"), width=200)
             count = ft.TextField(label=t("批次号数量"), width=110)
-            passage = ft.TextField(label=t("细胞代次（可选）"), width=150)
+            passage = ft.TextField(label=t("细胞代次"), width=150)
             media = ft.TextField(label=t("培养基批号"), width=170)
             shaker = ft.TextField(label=t("摇床"), width=150)
             status = ft.Dropdown(
@@ -2845,7 +2860,7 @@ class SplitMateApp:
         self.pr_density = ft.TextField(label=t("密度"), width=120)
         self.pr_viability = ft.TextField(label=t("活率 %"), width=120)
         self.pr_diameter = ft.TextField(label=t("直径 µm"), width=120)
-        self.pr_sample_no = ft.TextField(label=t("样本次序号（可空）"), width=150)
+        self.pr_sample_no = ft.TextField(label=t("样本次序号"), width=150)
         self.pr_operator = ft.TextField(label=t("操作人"), width=140)
         self.pr_note = ft.TextField(label=t("备注"), width=260)
         controls.append(
@@ -3096,8 +3111,8 @@ class SplitMateApp:
                         side=ft.BorderSide(1, BORDER),
                         border_radius=10,
                     ),
-                    label_style=_base_text_style(color=TEXT_SECONDARY),
-                    floating_label_style=_base_text_style(color=PRIMARY, size=12),
+                    label_style=_base_text_style(color=TEXT_SECONDARY, size=14),
+                    floating_label_style=_base_text_style(color=PRIMARY, size=14),
                     hint_style=_base_text_style(color=TEXT_MUTED, size=12),
                     helper_style=_base_text_style(color=TEXT_MUTED, size=11),
                     error_style=_base_text_style(color=ERROR, size=11),
@@ -3548,6 +3563,54 @@ class SplitMateApp:
                 )
             ]
 
+        # 谱系页：宽屏左侧记录、右侧谱系图；提醒放在图右侧的空白区。
+        if getattr(self, "tree_workbench", None) is not None:
+            if workbench_narrow:
+                inner = max(240.0, avail - 40.0)
+                self.tree_left_column.width = avail
+                self.tree_record_card.width = avail
+                self.tree_graph_panel.width = avail
+                self.tree_graph_container.width = inner
+                self.tree_graph_container.height = 380
+                self.tree_reminder_panel.width = inner
+                self.tree_graph_body.controls = [
+                    self.tree_graph_container,
+                    self.tree_reminder_panel,
+                ]
+                self.tree_workbench.controls = [
+                    self.tree_left_column,
+                    self.tree_graph_panel,
+                ]
+            else:
+                side_width = max(300.0, min(360.0, avail * 0.25))
+                self.tree_left_column.width = side_width
+                self.tree_record_card.width = side_width
+                graph_panel_width = max(320.0, avail - side_width - 24.0)
+                self.tree_graph_panel.width = graph_panel_width
+                inner = max(280.0, graph_panel_width - 40.0)
+                reminder_width = 300.0
+                self.tree_reminder_panel.width = reminder_width
+                self.tree_graph_container.width = max(
+                    240.0, inner - reminder_width - 16.0
+                )
+                self.tree_graph_container.height = 520
+                self.tree_graph_body.controls = [
+                    ft.Row(
+                        [self.tree_graph_container, self.tree_reminder_panel],
+                        spacing=16,
+                        alignment=ft.MainAxisAlignment.START,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    )
+                ]
+                self.tree_workbench.controls = [
+                    ft.Row(
+                        [self.tree_left_column, self.tree_graph_panel],
+                        spacing=24,
+                        alignment=ft.MainAxisAlignment.START,
+                        vertical_alignment=ft.CrossAxisAlignment.START,
+                    )
+                ]
+
         self.result_panel.width = self.results_section.width
         self.label_panel.width = self.results_section.width
         self.label_image.width = min(340.0, self.results_section.width - 40.0)
@@ -3959,7 +4022,7 @@ class SplitMateApp:
         ]
 
     def _tree_controls(self) -> list:
-        """批次谱系视图的控件。"""
+        """批次谱系：左侧传代提醒/当前记录，右侧谱系图。"""
         status_buttons = ft.Row(
             [
                 make_button(
@@ -3970,40 +4033,112 @@ class SplitMateApp:
             ],
             wrap=True,
         )
-        return [
-            ft.Text(t("批次谱系"), size=16, weight="bold"),
-            ft.Text(
-                t(
-                    "选一个批次作为根节点，向下展开后代。"
-                    "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。"
-                ),
-                size=11,
-            ),
-            ft.Row(
+
+        self.tree_reminder_schedule = ft.Text(
+            t("按工艺表中的 C2 星期推算传代日。"), size=11, color=TEXT_MUTED
+        )
+        self.tree_reminder_empty = self._empty_state(
+            ft.Icons.NOTIFICATIONS_NONE,
+            t("今日没有待传代批次"),
+            t("有批次到达工艺表中的传代日时，会在这里列出。"),
+        )
+        self.tree_reminder_list = ft.Column([], spacing=8)
+        self.tree_reminder_list.visible = False
+        self.tree_reminder_panel = ft.Container(
+            content=ft.Column(
                 [
-                    self.tree_dd,
-                    self.depth_dd,
-                    make_button(t("刷新批次"), on_click=self.refresh_batches),
-                    make_button(t("展开谱系"), on_click=self.view_tree),
+                    ft.Row(
+                        [
+                            ft.Icon(
+                                ft.Icons.NOTIFICATIONS_ACTIVE_OUTLINED,
+                                size=16,
+                                color=PRIMARY,
+                            ),
+                            ft.Text(t("传代提醒"), size=14, weight="bold", color=TEXT),
+                        ],
+                        spacing=8,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    self.tree_reminder_schedule,
+                    self.tree_reminder_empty,
+                    self.tree_reminder_list,
                 ],
-                wrap=True,
+                spacing=10,
             ),
-            ft.Row([self.status_note], wrap=True),
-            status_buttons,
-            ft.Container(
-                content=self.tree_graph,
-                padding=12,
-                border_radius=10,
-                bgcolor="#FAFAFA",
-                height=420,
+            padding=14,
+            bgcolor=SURFACE_MUTED,
+            border=ft.Border.all(1, BORDER),
+            border_radius=12,
+        )
+
+        self.tree_record_card = self._panel_card(
+            ft.Icons.RECEIPT_LONG_OUTLINED,
+            t("该次传代的记录"),
+            [self.tree_detail],
+        )
+        self.tree_left_column = ft.Column([self.tree_record_card], spacing=14)
+
+        self.tree_graph_container = ft.Container(
+            content=self.tree_graph,
+            padding=12,
+            border_radius=12,
+            bgcolor=SURFACE_MUTED,
+            height=520,
+        )
+        self.tree_graph_body = ft.Column([], spacing=16)
+        self.tree_graph_panel = self._panel_card(
+            ft.Icons.ACCOUNT_TREE_OUTLINED,
+            t("批次谱系图"),
+            [self.tree_graph_body],
+        )
+        self.tree_workbench = ft.Column([], spacing=16)
+
+        controls_card = ft.Container(
+            content=ft.Column(
+                [
+                    ft.Row(
+                        [
+                            self.tree_dd,
+                            self.depth_dd,
+                            make_button(t("刷新批次"), on_click=self.refresh_batches),
+                            make_button(t("展开谱系"), on_click=self.view_tree),
+                        ],
+                        wrap=True,
+                        spacing=10,
+                    ),
+                    ft.Row(
+                        [self.status_note, self.tree_selected_text],
+                        wrap=True,
+                        spacing=12,
+                        vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                    ),
+                    status_buttons,
+                ],
+                spacing=10,
             ),
-            ft.Text(t("该次传代的记录"), size=12, weight="bold"),
-            ft.Container(
-                content=self.tree_detail,
-                padding=10,
-                border_radius=8,
-                bgcolor="#FFFFFF",
+            padding=16,
+            bgcolor=SURFACE,
+            border=ft.Border.all(1, BORDER),
+            border_radius=16,
+        )
+
+        return [
+            ft.Column(
+                [
+                    ft.Text(t("批次谱系"), size=26, weight="bold", color=TEXT),
+                    ft.Text(
+                        t(
+                            "选一个批次作为根节点，向下展开后代。"
+                            "绿色=在养，蓝色=冻存，灰色=已用尽/已遗弃/污染/死亡。"
+                        ),
+                        size=13,
+                        color=TEXT_MUTED,
+                    ),
+                ],
+                spacing=4,
             ),
+            controls_card,
+            self.tree_workbench,
         ]
 
     def _settings_controls(self) -> list:
@@ -4784,6 +4919,25 @@ class SplitMateApp:
             self.load_projects()
         if name == "plans":
             self.load_transfection_plans()
+        if name == "tree":
+            self.load_passage_reminders()
+            if not self.tree_dd.value:
+                candidates = [
+                    option.key for option in self.tree_dd.options if option.key
+                ]
+                if candidates:
+                    parent_ids = {
+                        str(batch.get("parent_batch_id"))
+                        for batch in self.batches_by_id.values()
+                        if batch.get("parent_batch_id")
+                    }
+                    # 新批次往往是叶子；优先落到一个有子代的批次，谱系页一打开就有内容。
+                    self.tree_dd.value = next(
+                        (key for key in candidates if key in parent_ids),
+                        candidates[0],
+                    )
+            if self.tree_dd.value and not self.tree_rendered_ids:
+                self.view_tree(silent=True)
         if name == "transfection":
             if not self.tx_defaults_loaded:
                 self.load_transfection_defaults()
@@ -5448,7 +5602,7 @@ class SplitMateApp:
     def _new_bottle_row(self) -> dict:
         condition = ft.TextField(label=t("条件/瓶标签"), width=150)
         volume = ft.TextField(label=t("目标体积 V2 (mL)"), width=130, value="50")
-        density = ft.TextField(label=t("目标密度 C2（可空）"), width=140)
+        density = ft.TextField(label=t("目标密度 C2"), width=140)
         mix = ft.TextField(label=t("配比(可空)"), width=120)
         additive = ft.TextField(label=t("添加物"), width=120)
         culture = ft.TextField(label=t("培养类型"), width=120)
@@ -6583,13 +6737,15 @@ class SplitMateApp:
         cell_line = str(node.get("cell_line") or "?")
         batch_id = str(node.get("batch_id") or "?")
         created = str(node.get("created_at") or "")[:10]
+        selected = batch_id == getattr(self, "tree_selected_batch", "")
         return ft.Container(
             width=self.NODE_W,
             height=self.NODE_H,
             padding=8,
             border_radius=8,
             bgcolor=background,
-            on_click=(lambda e, b=batch_id: self.show_batch_detail(b)),
+            border=ft.Border.all(2, PRIMARY) if selected else None,
+            on_click=(lambda e, b=batch_id: self.select_tree_batch(b)),
             content=ft.Column(
                 [
                     ft.Text(
@@ -6636,6 +6792,8 @@ class SplitMateApp:
     def _render_tree(self, data: dict) -> None:
         """分层布局：同一代的节点排成一行，父节点居中于子节点之上。"""
         nodes = {node["batch_id"]: node for node in data.get("nodes", [])}
+        self.tree_nodes = nodes
+        self.tree_node_cards = {}
         children: dict[str, list[str]] = {}
         parents: dict[str, list[str]] = {}
         for edge in data.get("edges", []):
@@ -6643,6 +6801,9 @@ class SplitMateApp:
             parents.setdefault(edge["to"], []).append(edge["from"])
 
         root = data["root"]
+        if self.tree_selected_batch not in nodes:
+            self.tree_selected_batch = root
+        self._update_tree_selected_text()
         self.tree_graph.controls.clear()
         self.tree_rendered_ids = []
 
@@ -6707,16 +6868,223 @@ class SplitMateApp:
             card = self._node_card(nodes.get(batch_id, {"batch_id": batch_id}))
             card.left = x
             card.top = y
+            self.tree_node_cards[batch_id] = card
             layer.controls.append(card)
 
         # 谱系可能比屏幕宽（手机尤其明显）：包一层横向滚动，左右滑动即可看全，
         # 而不是被右侧裁掉一半。
         self.tree_graph.controls.append(ft.Row([layer], scroll=ft.ScrollMode.AUTO))
 
+    def _update_tree_selected_text(self) -> None:
+        batch_id = self.tree_selected_batch or ""
+        batch = self.tree_nodes.get(batch_id) or self.batches_by_id.get(batch_id)
+        if not batch_id or not batch:
+            self.tree_selected_text.value = t("当前操作批次：未选择")
+            return
+        self.tree_selected_text.value = (
+            f'{t("当前操作批次：")}{batch_id} · {batch.get("cell_line") or "-"}'
+            f' · P{batch.get("passage")}'
+        )
+
+    def select_tree_batch(self, batch_id: str) -> None:
+        """选中谱系节点：后续「标记…」按钮作用于这个节点。"""
+        if not batch_id:
+            return
+        self.show_batch_detail(batch_id)
+
+    def load_passage_reminders(self) -> None:
+        """读取按工艺表传代日推算出的待传代批次。"""
+        if not hasattr(self, "tree_reminder_list"):
+            return
+        try:
+            data = self.api.passages_due()
+        except ApiError as exc:
+            self.tree_reminder_schedule.value = f'{t("读取传代提醒失败：")}{exc}'
+            self.tree_reminder_empty.visible = True
+            self.tree_reminder_list.visible = False
+            self.page.update()
+            return
+        self.tree_due_batches = data.get("batches") or []
+        self.tree_passage_weekdays = list(data.get("passage_weekdays") or [])
+        self._render_due_reminders()
+        self.page.update()
+
+    def _render_due_reminders(self) -> None:
+        weekdays = self.tree_passage_weekdays or []
+        weekday_names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        if weekdays:
+            names = "、".join(t(weekday_names[index - 1]) for index in weekdays)
+            self.tree_reminder_schedule.value = (
+                f'{t("传代日：")}{names} · '
+                f'{len(self.tree_due_batches)} {t("批待传代")}'
+            )
+        else:
+            self.tree_reminder_schedule.value = t(
+                "未配置传代日：请在高级设置里填写 C2 星期。"
+            )
+
+        self.tree_reminder_list.controls.clear()
+        if not self.tree_due_batches:
+            self.tree_reminder_empty.visible = True
+            self.tree_reminder_list.visible = False
+            return
+
+        self.tree_reminder_empty.visible = False
+        self.tree_reminder_list.visible = True
+        for item in self.tree_due_batches:
+            batch_id = str(item.get("batch_id") or "")
+            if not batch_id:
+                continue
+            overdue = int(item.get("overdue_days") or 0)
+            if overdue == 0:
+                due_text = t("今日")
+                due_color = PRIMARY
+                due_bg = PRIMARY_SOFT
+            else:
+                due_text = f'{t("已超期 ")}{overdue}{t(" 天")}'
+                due_color = WARNING
+                due_bg = WARNING_BG
+            self.tree_reminder_list.controls.append(
+                ft.Container(
+                    content=ft.Column(
+                        [
+                            ft.Row(
+                                [
+                                    ft.Text(
+                                        batch_id,
+                                        size=13,
+                                        weight="bold",
+                                        color=TEXT,
+                                        selectable=True,
+                                        expand=True,
+                                    ),
+                                    ft.Container(
+                                        content=ft.Text(
+                                            due_text,
+                                            size=10,
+                                            weight="bold",
+                                            color=due_color,
+                                        ),
+                                        padding=pad_hv(horizontal=8, vertical=3),
+                                        bgcolor=due_bg,
+                                        border_radius=20,
+                                    ),
+                                ],
+                                spacing=8,
+                                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                            ),
+                            ft.Text(
+                                f'{item.get("cell_line") or "-"} · '
+                                f'P{item.get("passage")} · '
+                                f'{t("已培养 ")}{item.get("age_days", "-")}{t(" 天")}',
+                                size=12,
+                                color=TEXT_SECONDARY,
+                            ),
+                            ft.Text(
+                                f'{t("传代日 ")}{item.get("due_date") or "-"}',
+                                size=11,
+                                color=TEXT_MUTED,
+                            ),
+                            ft.Row(
+                                [
+                                    make_tonal_button(
+                                        t("V 去传代"),
+                                        on_click=(
+                                            lambda e, b=batch_id: self.jump_to_passage(b)
+                                        ),
+                                    ),
+                                    make_ghost_button(
+                                        t("X 标记"),
+                                        on_click=(
+                                            lambda e, b=batch_id: self.open_batch_status_dialog(b)
+                                        ),
+                                    ),
+                                ],
+                                spacing=6,
+                                wrap=True,
+                            ),
+                        ],
+                        spacing=6,
+                    ),
+                    padding=12,
+                    bgcolor=SURFACE_MUTED,
+                    border=ft.Border.all(1, BORDER),
+                    border_radius=12,
+                )
+            )
+
+    def jump_to_passage(self, batch_id: str) -> None:
+        """V：跳到传代页，并像手动选中父批次一样带出细胞系与代次。"""
+        if not batch_id:
+            return
+        self.refresh_batches()
+        if batch_id not in self.batches_by_id:
+            try:
+                data = self.api.get_batch(batch_id)
+                batch = data.get("batch") or {}
+            except ApiError as exc:
+                self.set_status(f'{t("读取批次失败：")}{exc}', error=True)
+                return
+            if batch:
+                self.batches_by_id[batch_id] = batch
+                self.parent_dd.options.append(
+                    ft.dropdown.Option(
+                        key=batch_id,
+                        text=f'{batch_id} · P{batch.get("passage")}',
+                    )
+                )
+        self.parent_dd.value = batch_id
+        self.on_parent_change()
+        self.switch_view("passage")
+        self.set_status(f'{t("已带入父批次 ")}{batch_id}')
+
+    def open_batch_status_dialog(self, batch_id: str) -> None:
+        """X：在提醒里给批次一个结束状态（耗尽/遗弃/污染/死亡/冻存）。"""
+        choices = [
+            (key, label)
+            for key, label in STATUS_LABELS.items()
+            if key != "ACTIVE"
+        ]
+        buttons = [
+            make_button(
+                t(label),
+                on_click=(
+                    lambda e, b=batch_id, s=key: self._mark_reminder_status(b, s)
+                ),
+            )
+            for key, label in choices
+        ]
+        dialog = ft.AlertDialog(
+            title=ft.Text(f'{t("标记批次 ")}{batch_id}'),
+            content=ft.Column(
+                [
+                    ft.Text(t("选择新的批次状态："), size=13, color=TEXT_SECONDARY),
+                    ft.Row(buttons, wrap=True, spacing=8),
+                ],
+                spacing=12,
+                tight=True,
+            ),
+            actions=[
+                ft.TextButton(
+                    t("关闭"),
+                    on_click=lambda e: close_dialog(self.page),
+                )
+            ],
+        )
+        show_dialog(self.page, dialog)
+
+    def _mark_reminder_status(self, batch_id: str, status: str) -> None:
+        close_dialog(self.page)
+        self.mark_batch_status(batch_id, status)
+
     def show_batch_detail(self, batch_id: str) -> None:
         """点节点：显示该批次的元信息 + 产生它那次传代的完整数据。"""
         if not batch_id:
             return
+        self.tree_selected_batch = batch_id
+        self._update_tree_selected_text()
+        for node_id, card in self.tree_node_cards.items():
+            card.border = ft.Border.all(2, PRIMARY) if node_id == batch_id else None
         try:
             data = self.api.get_batch(batch_id)
         except ApiError as exc:
@@ -6745,23 +7113,24 @@ class SplitMateApp:
             lines.append(t("（这条批次没有关联的传代计算记录）"))
         for record in records[:3]:
             counts = record.get("raw_counts") or []
-            lines.append("─" * 30)
+            lines.append("─" * 16)
+            lines.append(f'{t("计数 ")}{counts}')
             lines.append(
-                f'{t("计数 ")}{counts}{t("　平均 ")}'
-                f'{record.get("avg_density"):.3f} ×10⁶ cells/mL'
+                f'{t("平均密度 ")}{record.get("avg_density"):.3f} ×10⁶ cells/mL'
             )
+            lines.append(f'{t("判定 ")}{record.get("verdict")}')
             lines.append(
-                f'{t("判定 ")}{record.get("verdict")}　RD={record.get("rd")}'
-                f'　CV={record.get("cv")}　'
-                f'{record.get("check_details") or ""}'
+                f'RD={record.get("rd")}　CV={record.get("cv")}'
             )
+            if record.get("check_details"):
+                lines.append(str(record.get("check_details")))
             lines.append(
                 f'{t("目标 C2=")}{record.get("c2")} ×10⁶ cells/mL'
-                f'{t("　目标体积 V2=")}{record.get("v2")} mL'
             )
+            lines.append(f'{t("目标体积 V2=")}{record.get("v2")} mL')
+            lines.append(f'{t("原液 V1=")}{record.get("v1")} mL')
             lines.append(
-                f'{t("原液 V1=")}{record.get("v1")} mL'
-                f'{t("　补加培养基 ")}{record.get("medium_volume")} mL'
+                f'{t("补加培养基 ")}{record.get("medium_volume")} mL'
             )
             if record.get("condition"):
                 lines.append(f'{t("条件 ")}{record.get("condition")}')
@@ -6791,16 +7160,24 @@ class SplitMateApp:
         except ApiError as exc:
             self.set_status(str(exc), error=True)
             return
+        if batch_id != self.tree_root_batch or not self.tree_selected_batch:
+            self.tree_selected_batch = batch_id
+        self.tree_root_batch = batch_id
         self._render_tree(data)
         if self.current_view != "tree":
             self.switch_view("tree")
+        self.show_batch_detail(self.tree_selected_batch)
         if not silent:
             self.set_status(
                 f'{t("已展开 ")}{len(self.tree_rendered_ids)}{t(" 个批次")}'
             )
 
     def set_batch_status(self, status: str) -> None:
-        batch_id = (self.tree_dd.value or "").strip()
+        """顶部的状态按钮作用于当前选中的谱系节点。"""
+        batch_id = (self.tree_selected_batch or self.tree_dd.value or "").strip()
+        self.mark_batch_status(batch_id, status)
+
+    def mark_batch_status(self, batch_id: str, status: str) -> None:
         if not batch_id:
             self.set_status("请先选择批次", error=True)
             return
@@ -6810,8 +7187,10 @@ class SplitMateApp:
             self.set_status(str(exc), error=True)
             return
         self.set_status(f'批次 {batch_id} 已标记为 {t(STATUS_LABELS.get(status, status))}')
-        self.view_tree(silent=True)
         self.refresh_batches()
+        if self.tree_rendered_ids:
+            self.view_tree(silent=True)
+        self.load_passage_reminders()
 
     def preview_batch_id(self, _event=None) -> None:
         """按当前工艺模板算一下"这批会生成什么编号"，不写库。"""

@@ -7,6 +7,7 @@
   POST /api/config              修改工艺配置（按 effective_from 生效，带审计字段）
   GET  /api/batches             批次列表（含父批次）
   GET  /api/batches/<batch_id>  单个批次详情 + 谱系 + 动作流水
+  GET  /api/passages/due        今天（含逾期）按工艺表传代日推算的待传代批次
   POST /api/passage/calc        只计算：可靠度判定 + 平均密度 + 配方（不写库、不生成标签）
   POST /api/passage             计算 + 记录 + 生成标签（一个事务）
   POST /api/density/plan        细胞用途 → 目标密度（只算不写；算法未接入时 501）
@@ -1054,6 +1055,30 @@ def get_tree(batch_id: str):
         raise ValueError("depth 必须是整数") from None
     tree = get_db().get_tree(batch_id, max_depth=max(1, min(depth, 50)))
     return jsonify({"ok": True, **tree})
+
+
+@app.get("/api/passages/due")
+@api_route
+def passages_due():
+    """返回今天需要传代的 ACTIVE 批次。
+
+    传代日来自 process_config 中显式配置了 C2 的星期（与设置页
+    「下次传代」使用同一套规则）；不额外引入默认培养周期。
+    """
+    database = get_db()
+    on_date = _parse_date(request.args.get("date"))
+    config = database.get_process_configs(on_date=on_date)
+    batches = database.list_batches(status="ACTIVE", limit=1000)
+    due = functions.due_passages(batches, config, on_date=on_date)
+    return jsonify(
+        {
+            "ok": True,
+            "on_date": on_date.isoformat(),
+            "passage_weekdays": functions.configured_passage_weekdays(config),
+            "count": len(due),
+            "batches": due,
+        }
+    )
 
 
 # --------------------------------------------------------------------------

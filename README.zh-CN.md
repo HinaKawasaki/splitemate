@@ -59,7 +59,11 @@ SplitMate 是面向细胞培养实验室的传代计算与标签打印工具，�
   或转染项目的指定条件与阶段（文档 [docs/basic-count.md](docs/basic-count.md)）。
 - **标签自动适配**：批次号过长时自动缩小字号，避免裁切。
 - **批次谱系**：动作与批次采用「动作 + 边」模型记录，SPLIT、MERGE、TRANSFECT 共用同一数据结构
-  （当前用于传代与转染记录）。
+  （当前用于传代与转染记录）。点击节点会切换当前操作批次并显示它的传代记录；顶部状态按钮作用于
+  选中的批次。
+- **传代提醒**：按工艺表中配置了 C2 的星期推算传代日，当天到期的 ACTIVE 批次会显示在谱系图旁，
+  可直接用 X 标记为已用尽／已遗弃／污染／死亡／已冻存，或用 V 跳到传代页并以该批次作为父批次
+  自动带出细胞系与代次。
 - **细胞用途与目标密度规划**：支持依据对数期范围、期望密度与传代间隔规划 C2；页面与接口已提供，
   算法尚待接入（接口文档 [docs/density-api.md](docs/density-api.md)，设计说明
   [docs/density-module.md](docs/density-module.md)）。
@@ -183,6 +187,7 @@ Web 客户端运行于服务端，其连接的后端地址由服务端视角决�
 | GET | `/api/health` | 健康检查 |
 | GET/POST | `/api/config` | 读取／修改工艺参数（响应含生效预览 `preview`） |
 | GET | `/api/batches`、`/api/batches/<id>` | 批次列表／详情（含谱系与动作流水） |
+| GET | `/api/passages/due` | 当天到期的 ACTIVE 批次（按工艺表中的 C2 星期推算） |
 | POST | `/api/passage/calc` | 仅计算，不写入数据库；提供 `bottles` 时按瓶返回配方 |
 | POST | `/api/passage` | 计算、记录并生成标签；Warning/Error 自动暂存待复核，`review_session_key` 写入统计复核记录，`bottles` 用于多瓶分装 |
 | GET | `/api/pending` | 列出暂存于 `/tmp` 的未通过计数尝试 |

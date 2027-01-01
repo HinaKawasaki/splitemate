@@ -320,6 +320,10 @@ class SplitMateApi:
     def get_tree(self, batch_id: str, depth: int = 10) -> dict:
         return self._request("GET", f"/api/tree/{batch_id}", params={"depth": depth})
 
+    def passages_due(self, on_date: str | None = None) -> dict:
+        params = {"date": on_date} if on_date else None
+        return self._request("GET", "/api/passages/due", params=params)
+
     def passage_calc(
         self,
         raw_counts,

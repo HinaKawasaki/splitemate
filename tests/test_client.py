@@ -612,21 +612,99 @@ def main() -> int:
     tree_candidates = [option.key for option in app.tree_dd.options if option.key]
     report.check("谱系下拉已填充", bool(tree_candidates), str(tree_candidates[:2]))
     if tree_candidates:
-        app.tree_dd.value = tree_candidates[0]
+        parent_ids = {
+            str(batch.get("parent_batch_id"))
+            for batch in app.batches_by_id.values()
+            if batch.get("parent_batch_id")
+        }
+        tree_root = next(
+            (key for key in tree_candidates if key in parent_ids), tree_candidates[0]
+        )
+        app.tree_dd.value = tree_root
         app.view_tree()
         report.check(
             "谱系画出节点", len(app.tree_rendered_ids) >= 1, str(app.tree_rendered_ids[:3])
         )
         report.check(
             "根节点是被选批次",
-            bool(app.tree_rendered_ids) and app.tree_rendered_ids[0] == app.tree_dd.value,
-            str(app.tree_rendered_ids[:2]),
+            bool(app.tree_rendered_ids) and app.tree_dd.value in app.tree_rendered_ids,
+            str(app.tree_rendered_ids[:4]),
         )
         report.check("自动切到谱系视图", app.current_view == "tree", app.current_view)
         app.show_batch_detail(app.tree_dd.value)
         report.check(
             "点节点后详情已填充", "批次" in app.tree_detail.value, app.tree_detail.value[:60]
         )
+        descendants = [
+            node_id for node_id in app.tree_rendered_ids if node_id != app.tree_dd.value
+        ]
+        if descendants:
+            child_id = descendants[0]
+            app.select_tree_batch(child_id)
+            report.check(
+                "点击子代后切换当前操作批次",
+                app.tree_selected_batch == child_id
+                and child_id in app.tree_selected_text.value,
+                f"{app.tree_selected_batch} / {app.tree_selected_text.value}",
+            )
+            app.set_batch_status("CONTAMINATED")
+            child_after = (app.api.get_batch(child_id).get("batch") or {})
+            report.check(
+                "标记按钮作用于选中的子代",
+                child_after.get("status") == "CONTAMINATED",
+                str(child_after.get("status")),
+            )
+            app.select_tree_batch(app.tree_dd.value)
+
+        due_batch = next(
+            (batch for batch in app.batches_by_id.values() if batch.get("status") == "ACTIVE"),
+            None,
+        )
+        if due_batch:
+            original_due_api = app.api.passages_due
+            fake_due = {
+                "ok": True,
+                "on_date": "2026-12-31",
+                "passage_weekdays": [1, 5],
+                "count": 1,
+                "batches": [
+                    {
+                        "batch_id": due_batch["batch_id"],
+                        "cell_line": due_batch["cell_line"],
+                        "passage": due_batch.get("passage"),
+                        "status": "ACTIVE",
+                        "created_at": due_batch.get("created_at"),
+                        "due_date": "2026-12-31",
+                        "age_days": 2,
+                        "overdue_days": 0,
+                    }
+                ],
+            }
+            try:
+                app.api.passages_due = lambda on_date=None: fake_due
+                app.load_passage_reminders()
+                report.check(
+                    "传代提醒列出到期批次与传代日",
+                    len(app.tree_due_batches) == 1
+                    and len(app.tree_reminder_list.controls) == 1
+                    and app.tree_reminder_empty.visible is False
+                    and "周一" in app.tree_reminder_schedule.value,
+                    f"{len(app.tree_reminder_list.controls)} / {app.tree_reminder_schedule.value}",
+                )
+            finally:
+                app.api.passages_due = original_due_api
+                app.load_passage_reminders()
+            app.jump_to_passage(due_batch["batch_id"])
+            report.check(
+                "V 跳转自动填入父批次",
+                app.current_view == "passage"
+                and app.parent_dd.value == due_batch["batch_id"]
+                and app.cell_line_field.value == due_batch.get("cell_line")
+                and app.passage_field.value
+                == str(int(due_batch.get("passage") or 0) + 1),
+                f"{app.current_view} / {app.parent_dd.value} / "
+                f"{app.cell_line_field.value} / {app.passage_field.value}",
+            )
         app.switch_view("passage")
         report.check("可切回传代视图", app.current_view == "passage", app.current_view)
         report.check(

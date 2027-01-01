@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import traceback
 import re
+import datetime as dt
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2194,6 +2195,54 @@ def main() -> int:
             "第 2 组方案使用自己的批次前缀",
             "TF20260108-1" in group_plan_detail.text,
         )
+
+    # 24. 传代提醒：按 C2 星期推算「今天」到期的 ACTIVE 批次
+    weekday_items = {f"seeding.c2.{index}": 0.5 for index in range(1, 8)}
+    response = post(
+        "/api/config",
+        {
+            "items": weekday_items,
+            "effective_from": dt.date.today().isoformat(),
+            "updated_by": "tester",
+        },
+    )
+    report.check(
+        "可为传代提醒配置全部 C2 星期",
+        response.status_code == 200,
+        response.text[:120],
+    )
+    today = dt.date.today()
+    tomorrow = (today + dt.timedelta(days=1)).isoformat()
+    batch_list = requests.get(f"{base}/api/batches", params={"limit": 1000}, timeout=10)
+    all_batches = batch_list.json().get("batches") or []
+    expected_today = {
+        batch["batch_id"]
+        for batch in all_batches
+        if str(batch.get("status") or "").upper() == "ACTIVE"
+        and str(batch.get("created_at") or "")[:10] == today.isoformat()
+    }
+    due_response = requests.get(
+        f"{base}/api/passages/due", params={"date": tomorrow}, timeout=10
+    )
+    due_data = due_response.json()
+    got_due = {item.get("batch_id") for item in due_data.get("batches") or []}
+    report.check(
+        "传代提醒接口返回次日到期的 ACTIVE 批次",
+        due_response.status_code == 200
+        and due_data.get("ok") is True
+        and due_data.get("passage_weekdays") == [1, 2, 3, 4, 5, 6, 7]
+        and expected_today.issubset(got_due),
+        f"{sorted(expected_today)} / {sorted(got_due)} / {due_data.get('passage_weekdays')}",
+    )
+    report.check(
+        "传代提醒条目包含批次号、细胞系和传代日",
+        bool(due_data.get("batches"))
+        and all(
+            item.get("batch_id") and item.get("cell_line") and item.get("due_date")
+            for item in due_data.get("batches") or []
+        ),
+        str((due_data.get("batches") or [])[:2]),
+    )
 
     return report.summary()
 
